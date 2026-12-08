@@ -1,0 +1,82 @@
+import { describe, expect, it } from 'vitest';
+import { PHRASES } from '../data/phrases';
+import type { ProgressMap } from '../types';
+import {
+  exportBackupJson,
+  getStats,
+  parseBackupJson,
+  recordOutcome,
+  setWordStatus,
+} from './storage';
+
+describe('recordOutcome strict hint & skip rules', () => {
+  it('marks pass without hint as passed', () => {
+    let map: ProgressMap = {};
+    map = recordOutcome(map, 1, 'pass', false, 1000);
+    expect(map[1]).toEqual({
+      status: 'passed',
+      attempts: 1,
+      passCount: 1,
+      failCount: 0,
+      hintCount: 0,
+      lastPracticedAt: 1000,
+    });
+  });
+
+  it('marks pass_with_hint as failed (strict mode)', () => {
+    let map: ProgressMap = {};
+    map = recordOutcome(map, 2, 'pass_with_hint', true, 2000);
+    expect(map[2]).toEqual({
+      status: 'failed',
+      attempts: 1,
+      passCount: 0,
+      failCount: 1,
+      hintCount: 1,
+      lastPracticedAt: 2000,
+    });
+
+    // Subsequent independent pass upgrades status to passed
+    map = recordOutcome(map, 2, 'pass', false, 3000);
+    expect(map[2].status).toBe('passed');
+    expect(map[2].attempts).toBe(2);
+    expect(map[2].passCount).toBe(1);
+    expect(map[2].failCount).toBe(1);
+  });
+
+  it('marks skip as failed', () => {
+    let map: ProgressMap = {};
+    map = recordOutcome(map, 10, 'skip', false, 4000);
+    expect(map[10].status).toBe('failed');
+    expect(map[10].failCount).toBe(1);
+  });
+});
+
+describe('getStats & setWordStatus', () => {
+  it('computes accurate unseen/passed/failed counts', () => {
+    let map: ProgressMap = {};
+    map = recordOutcome(map, 1, 'pass');
+    map = recordOutcome(map, 2, 'skip');
+    map = setWordStatus(map, 3, 'passed');
+
+    const stats = getStats(PHRASES, map);
+    expect(stats.total).toBe(300);
+    expect(stats.passed).toBe(2);
+    expect(stats.failed).toBe(1);
+    expect(stats.unseen).toBe(297);
+  });
+});
+
+describe('backup export & import', () => {
+  it('round-trips valid backup JSON and rejects invalid JSON', () => {
+    let map: ProgressMap = {};
+    map = recordOutcome(map, 5, 'pass', false, 5000);
+    map = recordOutcome(map, 6, 'fail', true, 6000);
+
+    const json = exportBackupJson(map);
+    const restored = parseBackupJson(json);
+    expect(restored).toEqual(map);
+
+    expect(() => parseBackupJson('not json')).toThrow();
+    expect(() => parseBackupJson('[1, 2, 3]')).toThrow();
+  });
+});
