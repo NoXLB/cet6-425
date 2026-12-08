@@ -20,6 +20,7 @@ import type {
   ProgressMap,
   WordStatus,
 } from '../types';
+import { isComposingKeyEvent, shouldAdvanceOnGlobalEnter } from '../utils/keyboard';
 import { comparePhraseWords, generateHint, isAnswerCorrect } from '../utils/matching';
 import { speakEnglish } from '../utils/speech';
 import { getWordProgress } from '../utils/storage';
@@ -118,10 +119,13 @@ export function PracticeView({
 
   const mainInputRef = useRef<HTMLInputElement>(null);
   const copyInputRef = useRef<HTMLInputElement>(null);
+  const lastSubmitKeyEventRef = useRef<KeyboardEvent | null>(null);
+  const handleNextRef = useRef<() => void>(() => {});
   const latestProgressRef = useRef(progressMap);
   latestProgressRef.current = progressMap;
 
   const resetCardState = () => {
+    lastSubmitKeyEventRef.current = null;
     setPhase('answering');
     setInputValue('');
     setSubmittedInput('');
@@ -170,18 +174,24 @@ export function PracticeView({
     }
   }, [phase, currentPhrase?.id]);
 
-  // Global Enter shortcut in revealed state (when focus is not inside copy-practice input)
+  // Global Enter shortcut in revealed state (when focus is not on an interactive element)
   useEffect(() => {
     if (phase !== 'revealed' || !currentPhrase) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Enter') return;
-      if (document.activeElement === copyInputRef.current) return;
+      if (
+        !shouldAdvanceOnGlobalEnter(e, {
+          lastSubmitEvent: lastSubmitKeyEventRef.current,
+          activeElement: document.activeElement as HTMLElement | null,
+        })
+      ) {
+        return;
+      }
       e.preventDefault();
-      handleNext();
+      handleNextRef.current();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  });
+  }, [phase, currentPhrase?.id]);
 
   const handleTriggerHint = () => {
     if (phase !== 'answering' || !currentPhrase) return;
@@ -226,10 +236,16 @@ export function PracticeView({
       resetCardState();
     }
   };
+  handleNextRef.current = handleNext;
 
   const handleCopyKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (isComposingKeyEvent({ isComposing: e.nativeEvent.isComposing, keyCode: e.keyCode })) {
+      return;
+    }
     if (e.key !== 'Enter' || !currentPhrase) return;
     e.preventDefault();
+    e.stopPropagation();
+    if (e.repeat) return;
     const trimmed = copyInput.trim();
     if (!trimmed || isAnswerCorrect(trimmed, currentPhrase.en)) {
       handleNext();
@@ -470,14 +486,22 @@ export function PracticeView({
                   value={inputValue}
                   onChange={(e) => setInputValue(e.target.value)}
                   onKeyDown={(e) => {
+                    if (isComposingKeyEvent({ isComposing: e.nativeEvent.isComposing, keyCode: e.keyCode })) {
+                      return;
+                    }
                     if (e.key === 'Enter') {
                       e.preventDefault();
+                      e.stopPropagation();
+                      if (e.repeat) return;
+                      lastSubmitKeyEventRef.current = e.nativeEvent;
                       handleSubmitAnswer();
                     } else if (e.key === 'Tab') {
                       e.preventDefault();
                       handleTriggerHint();
                     } else if (e.key === 'Escape') {
                       e.preventDefault();
+                      e.stopPropagation();
+                      if (e.repeat) return;
                       handleSkip();
                     }
                   }}
@@ -524,7 +548,7 @@ export function PracticeView({
               </div>
 
               <p className="hidden text-center text-xs text-slate-400 sm:block">
-                快捷键：<kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-slate-600">Enter</kbd> 提交 ·{' '}
+                快捷键：<kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-slate-600">Enter</kbd> 检查答案 ·{' '}
                 <kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-slate-600">Tab</kbd> 首字母提示 ·{' '}
                 <kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-slate-600">Esc</kbd> 不会跳过
               </p>
@@ -743,7 +767,11 @@ export function PracticeView({
                 </div>
               )}
 
-              <div className="flex justify-end pt-1">
+              <div className="flex items-center justify-end gap-3 pt-1">
+                <span className="hidden text-xs text-slate-400 sm:inline">
+                  <kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-slate-600">Enter</kbd>{' '}
+                  {currentIndex + 1 < queue.length ? '进入下一个' : '完成本轮'}
+                </span>
                 <button
                   type="button"
                   onClick={handleNext}
