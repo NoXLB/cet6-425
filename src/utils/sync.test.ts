@@ -103,4 +103,27 @@ describe('CloudflareWorkerSyncAdapter', () => {
     expect(capturedUrl).toBe(`https://sync.example.com/api/sync/${syncKey}`);
     expect(JSON.parse(capturedBody)).toEqual(sampleSnapshot);
   });
+
+  it('invokes fetch with globalThis binding to avoid browser Illegal invocation error', async () => {
+    const strictFetch = function (this: unknown, input: RequestInfo | URL): Promise<Response> {
+      if (this !== globalThis) {
+        throw new TypeError("Failed to execute 'fetch' on 'Window': Illegal invocation");
+      }
+      const url = String(input);
+      if (url.endsWith('/api/health')) {
+        return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+      }
+      if (url.includes('/api/sync/')) {
+        return Promise.resolve(new Response(JSON.stringify(sampleSnapshot), { status: 200 }));
+      }
+      return Promise.resolve(new Response(null, { status: 404 }));
+    } as typeof fetch;
+
+    const adapter = new CloudflareWorkerSyncAdapter('https://sync.example.com', strictFetch);
+    expect(await adapter.checkHealth()).toBe(true);
+    expect(await adapter.pull(syncKey)).toEqual(sampleSnapshot);
+    expect(await adapter.push(syncKey, sampleSnapshot)).toEqual({
+      updatedAt: sampleSnapshot.updatedAt,
+    });
+  });
 });

@@ -288,25 +288,30 @@ export class CloudflareWorkerSyncAdapter implements SyncAdapter {
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
 
-  constructor(endpoint: string, fetchImpl: typeof fetch = fetch, timeoutMs = 10000) {
+  constructor(endpoint: string, fetchImpl?: typeof fetch, timeoutMs = 10000) {
     this.endpoint = normalizeEndpoint(endpoint);
     if (!this.endpoint) {
       throw new Error('请填写同步服务地址');
     }
-    this.fetchImpl = fetchImpl;
+    this.fetchImpl = fetchImpl
+      ? (input, init) => fetchImpl.call(globalThis, input, init)
+      : (input, init) => globalThis.fetch(input, init);
     this.timeoutMs = timeoutMs;
   }
 
   private async requestWithTimeout(url: string, init?: RequestInit): Promise<Response> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    const doFetch = this.fetchImpl;
     try {
-      return await this.fetchImpl(url, { ...init, signal: controller.signal });
+      return await doFetch(url, { ...init, signal: controller.signal });
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {
         throw new Error('连接同步服务超时，请检查网络或服务地址');
       }
-      throw new Error('无法连接同步服务，请检查服务地址或网络状态');
+      throw new Error(
+        `无法连接同步服务（${err instanceof Error ? err.message : '网络错误'}）`,
+      );
     } finally {
       clearTimeout(timer);
     }
