@@ -35,7 +35,7 @@ export function StatsBar({
             </div>
             <div>
               <h1 className="text-base font-bold tracking-tight text-slate-900 sm:text-lg">
-                六级翻译 300 词默写本
+                六级默写本
               </h1>
               <p className="text-xs text-slate-500">
                 已掌握 {stats.passed} / {stats.total}（{stats.masteredPercent}%）
