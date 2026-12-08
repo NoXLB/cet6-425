@@ -3,8 +3,10 @@ import { PHRASES } from '../data/phrases';
 import type { ProgressMap } from '../types';
 import {
   exportBackupJson,
+  exportFullBackupJson,
   getStats,
   parseBackupJson,
+  parseFullBackupJson,
   recordOutcome,
   setWordStatus,
 } from './storage';
@@ -79,5 +81,32 @@ describe('backup export & import', () => {
 
     expect(() => parseBackupJson('not json')).toThrow();
     expect(() => parseBackupJson('[1, 2, 3]')).toThrow();
+  });
+
+  it('sets lastPracticedAt when calling setWordStatus', () => {
+    let map: ProgressMap = {};
+    map = setWordStatus(map, 4, 'passed', 987654);
+    expect(map[4].status).toBe('passed');
+    expect(map[4].lastPracticedAt).toBe(987654);
+  });
+
+  it('round-trips v2 full backup including vocabOverrides and preserves undefined on v1 backup', () => {
+    let map: ProgressMap = {};
+    map = recordOutcome(map, 1, 'pass', false, 1111);
+    const vocab = {
+      added: [{ id: 301, zh: '新词', en: 'new phrase', category: '自定义' }],
+      deletedIds: [2, 5],
+    };
+
+    const v2Json = exportFullBackupJson(map, vocab, 2222);
+    const restoredV2 = parseFullBackupJson(v2Json);
+    expect(restoredV2.progress).toEqual(map);
+    expect(restoredV2.vocabOverrides).toEqual(vocab);
+    expect(restoredV2.updatedAt).toBe(2222);
+
+    const v1Json = exportBackupJson(map);
+    const restoredV1 = parseFullBackupJson(v1Json);
+    expect(restoredV1.progress).toEqual(map);
+    expect(restoredV1.vocabOverrides).toBeUndefined();
   });
 });

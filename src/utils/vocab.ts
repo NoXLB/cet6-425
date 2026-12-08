@@ -7,6 +7,26 @@ export function createEmptyVocabOverrides(): VocabOverrides {
   return { added: [], deletedIds: [] };
 }
 
+export function sanitizeVocabOverrides(raw: unknown): VocabOverrides {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return createEmptyVocabOverrides();
+  }
+  const obj = raw as Record<string, unknown>;
+  const added: PhraseItem[] = Array.isArray(obj.added)
+    ? obj.added.filter(isValidPhraseItem)
+    : [];
+  const deletedIds: number[] = Array.isArray(obj.deletedIds)
+    ? Array.from(
+        new Set(
+          obj.deletedIds.filter(
+            (id): id is number => typeof id === 'number' && Number.isInteger(id) && id > 0,
+          ),
+        ),
+      )
+    : [];
+  return { added, deletedIds };
+}
+
 export function loadVocabOverrides(): VocabOverrides {
   if (typeof window === 'undefined' || !window.localStorage) {
     return createEmptyVocabOverrides();
@@ -15,17 +35,7 @@ export function loadVocabOverrides(): VocabOverrides {
     const raw = window.localStorage.getItem(VOCAB_STORAGE_KEY);
     if (!raw) return createEmptyVocabOverrides();
     const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') return createEmptyVocabOverrides();
-
-    const obj = parsed as Record<string, unknown>;
-    const added: PhraseItem[] = Array.isArray(obj.added)
-      ? obj.added.filter(isValidPhraseItem)
-      : [];
-    const deletedIds: number[] = Array.isArray(obj.deletedIds)
-      ? obj.deletedIds.filter((id): id is number => typeof id === 'number' && Number.isInteger(id) && id > 0)
-      : [];
-
-    return { added, deletedIds };
+    return sanitizeVocabOverrides(parsed);
   } catch {
     return createEmptyVocabOverrides();
   }
@@ -79,7 +89,7 @@ export function getNextPhraseId(basePhrases: PhraseItem[], overrides: VocabOverr
   return maxId + 1;
 }
 
-function makeDedupeKey(zh: string, en: string): string {
+export function makeDedupeKey(zh: string, en: string): string {
   return `${zh.trim().toLowerCase()}|||${normalizeForComparison(en)}`;
 }
 

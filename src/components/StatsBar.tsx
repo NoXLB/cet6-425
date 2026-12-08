@@ -1,5 +1,5 @@
-import { BookOpen, Database, ListChecks, Volume2 } from 'lucide-react';
-import type { AccentMode, PracticeScope } from '../types';
+import { BookOpen, Cloud, CloudOff, Database, ListChecks, RefreshCw, Volume2 } from 'lucide-react';
+import type { AccentMode, PracticeScope, SyncConfig, SyncStatus } from '../types';
 import type { ProgressStats } from '../utils/storage';
 
 export type ActiveTab = 'practice' | 'list';
@@ -9,10 +9,13 @@ interface StatsBarProps {
   activeTab: ActiveTab;
   activeScope: PracticeScope;
   accent: AccentMode;
+  syncConfig: SyncConfig | null;
+  syncStatus: SyncStatus;
   onChangeTab: (tab: ActiveTab) => void;
   onSelectStatusCard: (scope: 'unseen' | 'passed' | 'failed') => void;
   onToggleAccent: () => void;
   onOpenBackup: () => void;
+  onOpenSync: () => void;
 }
 
 export function StatsBar({
@@ -20,10 +23,13 @@ export function StatsBar({
   activeTab,
   activeScope,
   accent,
+  syncConfig,
+  syncStatus,
   onChangeTab,
   onSelectStatusCard,
   onToggleAccent,
   onOpenBackup,
+  onOpenSync,
 }: StatsBarProps) {
   return (
     <header className="border-b border-slate-200/80 bg-white/90 backdrop-blur sticky top-0 z-20">
@@ -88,6 +94,43 @@ export function StatsBar({
             >
               <Database className="h-3.5 w-3.5 text-slate-500" />
               备份
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenSync}
+              title={syncConfig ? `已绑定同步标识：${syncConfig.accountId}` : '绑定标识以多设备同步'}
+              className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition ${
+                !syncConfig
+                  ? 'border-indigo-200 bg-indigo-50/70 text-indigo-700 hover:bg-indigo-100/70'
+                  : syncStatus === 'error'
+                    ? 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                    : syncStatus === 'syncing'
+                      ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
+                      : 'border-emerald-200 bg-emerald-50/80 text-emerald-700 hover:bg-emerald-100/70'
+              }`}
+            >
+              {!syncConfig ? (
+                <>
+                  <Cloud className="h-3.5 w-3.5" />
+                  <span>同步/登录</span>
+                </>
+              ) : syncStatus === 'syncing' ? (
+                <>
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                  <span>同步中</span>
+                </>
+              ) : syncStatus === 'error' ? (
+                <>
+                  <CloudOff className="h-3.5 w-3.5" />
+                  <span>同步异常</span>
+                </>
+              ) : (
+                <>
+                  <Cloud className="h-3.5 w-3.5" />
+                  <span className="max-w-[72px] truncate">{syncConfig.accountId}</span>
+                </>
+              )}
             </button>
           </div>
         </div>

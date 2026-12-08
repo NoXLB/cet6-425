@@ -1,27 +1,33 @@
 import { useState } from 'react';
-import { Copy, Download, RotateCcw, Trash2, Upload, X } from 'lucide-react';
-import type { PhraseItem, ProgressMap } from '../types';
-import { exportBackupJson, parseBackupJson } from '../utils/storage';
+import { Cloud, Copy, Download, RotateCcw, Trash2, Upload, X } from 'lucide-react';
+import type { PhraseItem, ProgressMap, VocabOverrides } from '../types';
+import { exportFullBackupJson, parseFullBackupJson } from '../utils/storage';
 
 interface BackupModalProps {
   progressMap: ProgressMap;
+  vocabOverrides: VocabOverrides;
   activePhrases: PhraseItem[];
   hasVocabChanges: boolean;
-  onImportProgress: (nextMap: ProgressMap) => void;
+  isCloudSynced: boolean;
+  onImportSnapshot: (data: { progress: ProgressMap; vocabOverrides?: VocabOverrides }) => void;
   onResetAll: () => void;
   onExportPhrases: () => void;
   onResetVocab: () => void;
+  onOpenSync: () => void;
   onClose: () => void;
 }
 
 export function BackupModal({
   progressMap,
+  vocabOverrides,
   activePhrases,
   hasVocabChanges,
-  onImportProgress,
+  isCloudSynced,
+  onImportSnapshot,
   onResetAll,
   onExportPhrases,
   onResetVocab,
+  onOpenSync,
   onClose,
 }: BackupModalProps) {
   const [pasteText, setPasteText] = useState('');
@@ -30,22 +36,22 @@ export function BackupModal({
   const [confirmVocabReset, setConfirmVocabReset] = useState(false);
 
   const handleDownload = () => {
-    const json = exportBackupJson(progressMap);
+    const json = exportFullBackupJson(progressMap, vocabOverrides);
     const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     const date = new Date().toISOString().slice(0, 10);
     a.href = url;
-    a.download = `cet6-300-backup-${date}.json`;
+    a.download = `cet6-backup-${date}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    setMessage({ type: 'ok', text: '进度备份文件已导出下载' });
+    setMessage({ type: 'ok', text: '完整备份文件（含进度与自定义词条）已导出下载' });
   };
 
   const handleCopy = async () => {
     try {
-      await navigator.clipboard.writeText(exportBackupJson(progressMap));
-      setMessage({ type: 'ok', text: '备份 JSON 已复制到剪贴板' });
+      await navigator.clipboard.writeText(exportFullBackupJson(progressMap, vocabOverrides));
+      setMessage({ type: 'ok', text: '完整备份 JSON 已复制到剪贴板' });
     } catch {
       setMessage({ type: 'err', text: '复制失败，请使用导出文件功能' });
     }
@@ -53,10 +59,21 @@ export function BackupModal({
 
   const applyImportText = (raw: string) => {
     try {
-      const parsed = parseBackupJson(raw);
-      const count = Object.keys(parsed).length;
-      onImportProgress(parsed);
-      setMessage({ type: 'ok', text: `成功恢复 ${count} 条背诵记录` });
+      const parsed = parseFullBackupJson(raw);
+      const count = Object.keys(parsed.progress).length;
+      const customCount = parsed.vocabOverrides
+        ? parsed.vocabOverrides.added.length
+        : 0;
+      onImportSnapshot({
+        progress: parsed.progress,
+        vocabOverrides: parsed.vocabOverrides,
+      });
+      setMessage({
+        type: 'ok',
+        text: parsed.vocabOverrides
+          ? `成功恢复 ${count} 条背诵记录与 ${customCount} 条自定义词条`
+          : `成功恢复 ${count} 条背诵记录（旧版备份，保留本地自定义词表）`,
+      });
       setPasteText('');
     } catch {
       setMessage({ type: 'err', text: '无法解析该备份内容，请确认是有效的 JSON 备份' });
@@ -104,10 +121,27 @@ export function BackupModal({
             </div>
           )}
 
+          {!isCloudSynced && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-indigo-100 bg-indigo-50/70 px-3.5 py-2.5 text-xs text-indigo-900">
+              <span>想让电脑与手机自动串起学习进度？可直接绑定云同步标识。</span>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenSync();
+                }}
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 font-medium text-white hover:bg-indigo-700"
+              >
+                <Cloud className="h-3 w-3" />
+                去配置
+              </button>
+            </div>
+          )}
+
           <div>
-            <p className="font-medium text-slate-800">1. 导出背诵进度</p>
+            <p className="font-medium text-slate-800">1. 导出学习备份</p>
             <p className="mt-0.5 text-xs text-slate-500">
-              进度自动保存在当前浏览器本地。换设备刷词前，可导出 JSON 备份文件。
+              备份包含当前背诵进度与自定义词条（向下兼容旧版进度备份）。
             </p>
             <div className="mt-2.5 flex flex-wrap gap-2">
               <button
@@ -197,7 +231,10 @@ export function BackupModal({
                     onClick={() => {
                       onResetVocab();
                       setConfirmVocabReset(false);
-                      setMessage({ type: 'ok', text: '已恢复默认词表' });
+                      setMessage({
+                        type: 'ok',
+                        text: isCloudSynced ? '已恢复默认词表并同步到云端' : '已恢复默认词表',
+                      });
                     }}
                     className="rounded-xl bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
                   >
@@ -228,13 +265,22 @@ export function BackupModal({
               </button>
             ) : (
               <div className="mt-2 flex flex-wrap items-center gap-2">
-                <span className="text-xs text-rose-700">确定清空所有已背记录吗？</span>
+                <span className="text-xs text-rose-700">
+                  {isCloudSynced
+                    ? '确定清空所有已背记录吗？（将同时清空云端已同步记录）'
+                    : '确定清空所有已背记录吗？'}
+                </span>
                 <button
                   type="button"
                   onClick={() => {
                     onResetAll();
                     setConfirmReset(false);
-                    setMessage({ type: 'ok', text: `已重置全部 ${activePhrases.length} 词进度` });
+                    setMessage({
+                      type: 'ok',
+                      text: isCloudSynced
+                        ? `已重置全部 ${activePhrases.length} 词进度并更新云端`
+                        : `已重置全部 ${activePhrases.length} 词进度`,
+                    });
                   }}
                   className="rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700"
                 >

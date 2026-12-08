@@ -1,4 +1,5 @@
-import type { OutcomeType, PhraseItem, ProgressMap, WordProgress, WordStatus } from '../types';
+import type { OutcomeType, PhraseItem, ProgressMap, VocabOverrides, WordProgress, WordStatus } from '../types';
+import { sanitizeVocabOverrides } from './vocab';
 
 export const STORAGE_KEY = 'cet6_300_progress_v1';
 
@@ -84,7 +85,12 @@ export function recordOutcome(
   };
 }
 
-export function setWordStatus(map: ProgressMap, id: number, status: WordStatus): ProgressMap {
+export function setWordStatus(
+  map: ProgressMap,
+  id: number,
+  status: WordStatus,
+  now = Date.now(),
+): ProgressMap {
   if (status === 'unseen' && !map[id]) {
     return map;
   }
@@ -94,6 +100,7 @@ export function setWordStatus(map: ProgressMap, id: number, status: WordStatus):
     [id]: {
       ...prev,
       status,
+      lastPracticedAt: now,
     },
   };
 }
@@ -130,6 +137,14 @@ interface BackupPayload {
   progress: ProgressMap;
 }
 
+interface FullBackupPayload {
+  version: 2;
+  updatedAt: number;
+  exportedAt: string;
+  progress: ProgressMap;
+  vocabOverrides: VocabOverrides;
+}
+
 export function exportBackupJson(map: ProgressMap): string {
   const payload: BackupPayload = {
     version: 1,
@@ -137,6 +152,47 @@ export function exportBackupJson(map: ProgressMap): string {
     progress: map,
   };
   return JSON.stringify(payload, null, 2);
+}
+
+export function exportFullBackupJson(
+  progress: ProgressMap,
+  vocabOverrides: VocabOverrides,
+  updatedAt = Date.now(),
+): string {
+  const payload: FullBackupPayload = {
+    version: 2,
+    updatedAt,
+    exportedAt: new Date(updatedAt).toISOString(),
+    progress,
+    vocabOverrides,
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+export function parseFullBackupJson(raw: string): {
+  progress: ProgressMap;
+  vocabOverrides?: VocabOverrides;
+  updatedAt?: number;
+} {
+  const progress = parseBackupJson(raw);
+  const parsedObj = JSON.parse(raw) as Record<string, unknown>;
+
+  let vocabOverrides: VocabOverrides | undefined;
+  if (
+    'vocabOverrides' in parsedObj &&
+    parsedObj.vocabOverrides &&
+    typeof parsedObj.vocabOverrides === 'object' &&
+    !Array.isArray(parsedObj.vocabOverrides)
+  ) {
+    vocabOverrides = sanitizeVocabOverrides(parsedObj.vocabOverrides);
+  }
+
+  const updatedAt =
+    typeof parsedObj.updatedAt === 'number' && Number.isFinite(parsedObj.updatedAt) && parsedObj.updatedAt >= 0
+      ? parsedObj.updatedAt
+      : undefined;
+
+  return { progress, vocabOverrides, updatedAt };
 }
 
 function isValidWordProgress(value: unknown): value is WordProgress {

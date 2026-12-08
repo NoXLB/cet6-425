@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Cloud, X } from 'lucide-react';
 import { BackupModal } from './components/BackupModal';
 import { PracticeView } from './components/PracticeView';
 import { StatsBar, type ActiveTab } from './components/StatsBar';
+import { SyncModal } from './components/SyncModal';
 import { WordListView } from './components/WordListView';
 import { PHRASES } from './data/phrases';
 import type {
@@ -11,6 +13,9 @@ import type {
   PhraseItem,
   PracticeScope,
   ProgressMap,
+  SyncConfig,
+  SyncSnapshotV2,
+  SyncStatus,
   VocabOverrides,
   WordStatus,
 } from './types';
@@ -22,6 +27,16 @@ import {
   setWordStatus,
 } from './utils/storage';
 import {
+  CloudflareWorkerSyncAdapter,
+  deriveSyncKey,
+  loadLastSyncedAt,
+  loadSyncConfig,
+  parseBindHash,
+  saveLastSyncedAt,
+  saveSyncConfig,
+} from './utils/sync';
+import { areSnapshotsContentEqual, mergeSnapshots } from './utils/syncMerge';
+import {
   addPhrasesToOverrides,
   createEmptyVocabOverrides,
   deletePhraseFromOverrides,
@@ -30,6 +45,14 @@ import {
   loadVocabOverrides,
   saveVocabOverrides,
 } from './utils/vocab';
+
+type SyncMode = 'merge' | 'force_pull' | 'force_push';
+
+function pickQueuedSyncMode(current: SyncMode | null, incoming: SyncMode): SyncMode {
+  if (current === 'force_push' || incoming === 'force_push') return 'force_push';
+  if (current === 'force_pull' || incoming === 'force_pull') return 'force_pull';
+  return 'merge';
+}
 
 export function App() {
   const [progressMap, setProgressMap] = useState<ProgressMap>(() => loadProgress());
@@ -46,6 +69,33 @@ export function App() {
   const [accent, setAccent] = useState<AccentMode>('en-US');
   const [focusPhraseId, setFocusPhraseId] = useState<number | null>(null);
   const [backupOpen, setBackupOpen] = useState(false);
+
+  const [syncConfig, setSyncConfig] = useState<SyncConfig | null>(() => loadSyncConfig());
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>(() =>
+    loadSyncConfig() ? 'idle' : 'local',
+  );
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(() => loadLastSyncedAt());
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [syncModalOpen, setSyncModalOpen] = useState(false);
+  const [pendingBindConfig, setPendingBindConfig] = useState<SyncConfig | null>(null);
+  const [localMutationVersion, setLocalMutationVersion] = useState(0);
+
+  const progressRef = useRef(progressMap);
+  const vocabRef = useRef(vocabOverrides);
+  const syncConfigRef = useRef(syncConfig);
+  const syncStatusRef = useRef(syncStatus);
+  const lastSyncedAtRef = useRef(lastSyncedAt);
+  const localUpdatedAtRef = useRef(Date.now());
+  const syncInFlightRef = useRef(false);
+  const queuedSyncRef = useRef<SyncMode | null>(null);
+  const lastSyncedMutationRef = useRef(0);
+  const mutationVersionRef = useRef(0);
+
+  progressRef.current = progressMap;
+  vocabRef.current = vocabOverrides;
+  syncConfigRef.current = syncConfig;
+  syncStatusRef.current = syncStatus;
+  lastSyncedAtRef.current = lastSyncedAt;
 
   useEffect(() => {
     saveProgress(progressMap);
@@ -70,12 +120,180 @@ export function App() {
 
   const stats = useMemo(() => getStats(activePhrases, progressMap), [activePhrases, progressMap]);
 
+  const markLocalMutation = useCallback(() => {
+    localUpdatedAtRef.current = Date.now();
+    mutationVersionRef.current += 1;
+    setLocalMutationVersion(mutationVersionRef.current);
+  }, []);
+
+  const applySnapshotState = useCallback((progress: ProgressMap, overrides: VocabOverrides, updatedAt: number) => {
+    progressRef.current = progress;
+    vocabRef.current = overrides;
+    localUpdatedAtRef.current = updatedAt;
+    setProgressMap(progress);
+    setVocabOverrides(overrides);
+    setLastVocabUndo(null);
+  }, []);
+
+  const performSync = useCallback(
+    async (mode: SyncMode, overrideConfig?: SyncConfig): Promise<void> => {
+      const config = overrideConfig ?? syncConfigRef.current;
+      if (!config) return;
+
+      if (syncInFlightRef.current) {
+        queuedSyncRef.current = pickQueuedSyncMode(queuedSyncRef.current, mode);
+        return;
+      }
+
+      syncInFlightRef.current = true;
+      setSyncStatus('syncing');
+      setSyncError(null);
+
+      try {
+        const syncKey = await deriveSyncKey(config.accountId, config.passphrase);
+        const adapter = new CloudflareWorkerSyncAdapter(config.endpoint);
+        const mutationAtStart = mutationVersionRef.current;
+
+        const buildLocalSnapshot = (): SyncSnapshotV2 => ({
+          version: 2,
+          updatedAt: localUpdatedAtRef.current,
+          progress: progressRef.current,
+          vocabOverrides: vocabRef.current,
+        });
+
+        if (mode === 'force_push') {
+          const snapshot = buildLocalSnapshot();
+          await adapter.push(syncKey, snapshot);
+        } else if (mode === 'force_pull') {
+          const remote = await adapter.pull(syncKey);
+          if (!remote) {
+            throw new Error('云端尚无该标识的历史记录，请先在另一台设备同步一次');
+          }
+          applySnapshotState(remote.progress, remote.vocabOverrides, remote.updatedAt);
+        } else {
+          const remote = await adapter.pull(syncKey);
+          const latestLocal = buildLocalSnapshot();
+
+          if (!remote) {
+            await adapter.push(syncKey, latestLocal);
+          } else {
+            const merged = mergeSnapshots(PHRASES, latestLocal, remote);
+            if (!areSnapshotsContentEqual(merged, latestLocal)) {
+              applySnapshotState(merged.progress, merged.vocabOverrides, merged.updatedAt);
+            }
+            if (!areSnapshotsContentEqual(merged, remote)) {
+              await adapter.push(syncKey, merged);
+            }
+          }
+        }
+
+        const now = Date.now();
+        lastSyncedMutationRef.current = Math.max(lastSyncedMutationRef.current, mutationAtStart);
+        setLastSyncedAt(now);
+        saveLastSyncedAt(now);
+        setSyncStatus('synced');
+        setSyncError(null);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : '同步失败，请稍后重试';
+        setSyncStatus('error');
+        setSyncError(message);
+        throw err;
+      } finally {
+        syncInFlightRef.current = false;
+        const queued = queuedSyncRef.current;
+        if (queued) {
+          queuedSyncRef.current = null;
+          void performSync(queued).catch(() => {});
+        }
+      }
+    },
+    [applySnapshotState],
+  );
+
+  // Detect #bind=... pairing URL on initial mount
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const parsed = parseBindHash(window.location.hash);
+    if (parsed) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      setPendingBindConfig(parsed);
+    }
+  }, []);
+
+  // Initial sync on mount if already configured
+  useEffect(() => {
+    if (syncConfigRef.current) {
+      void performSync('merge').catch(() => {});
+    }
+  }, [performSync]);
+
+  // Debounced auto-sync after local user mutations
+  useEffect(() => {
+    if (!syncConfig || localMutationVersion === 0) return;
+    const timer = setTimeout(() => {
+      void performSync('merge').catch(() => {});
+    }, 2500);
+    return () => clearTimeout(timer);
+  }, [syncConfig, localMutationVersion, performSync]);
+
+  // Auto-pull when returning to the tab / app or regaining network
+  useEffect(() => {
+    if (!syncConfig) return;
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return;
+      const last = lastSyncedAtRef.current ?? 0;
+      if (Date.now() - last > 15_000) {
+        void performSync('merge').catch(() => {});
+      }
+    };
+
+    const handleOnline = () => {
+      if (
+        syncStatusRef.current === 'error' ||
+        mutationVersionRef.current > lastSyncedMutationRef.current
+      ) {
+        void performSync('merge').catch(() => {});
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [syncConfig, performSync]);
+
+  const handleBindAndSync = async (nextConfig: SyncConfig) => {
+    await performSync('merge', nextConfig);
+    saveSyncConfig(nextConfig);
+    syncConfigRef.current = nextConfig;
+    setSyncConfig(nextConfig);
+  };
+
+  const handleDisconnectSync = () => {
+    saveSyncConfig(null);
+    saveLastSyncedAt(null);
+    syncConfigRef.current = null;
+    setSyncConfig(null);
+    setLastSyncedAt(null);
+    setSyncError(null);
+    setSyncStatus('local');
+  };
+
   const handleRecordOutcome = (id: number, outcome: OutcomeType, usedHint: boolean) => {
-    setProgressMap((prev) => recordOutcome(prev, id, outcome, usedHint));
+    const next = recordOutcome(progressRef.current, id, outcome, usedHint);
+    progressRef.current = next;
+    setProgressMap(next);
+    markLocalMutation();
   };
 
   const handleSetStatus = (id: number, status: WordStatus) => {
-    setProgressMap((prev) => setWordStatus(prev, id, status));
+    const next = setWordStatus(progressRef.current, id, status);
+    progressRef.current = next;
+    setProgressMap(next);
+    markLocalMutation();
   };
 
   const handleSelectStatusCard = (target: 'unseen' | 'passed' | 'failed') => {
@@ -91,22 +309,29 @@ export function App() {
   };
 
   const handleAddPhrases = (items: Array<{ zh: string; en: string; category?: string }>) => {
-    const result = addPhrasesToOverrides(PHRASES, vocabOverrides, items);
+    const result = addPhrasesToOverrides(PHRASES, vocabRef.current, items);
     if (result.addedCount > 0) {
+      vocabRef.current = result.nextOverrides;
       setVocabOverrides(result.nextOverrides);
+      markLocalMutation();
     }
     return { addedCount: result.addedCount, skippedCount: result.skippedCount };
   };
 
   const handleDeletePhrase = (phrase: PhraseItem) => {
-    setLastVocabUndo({ overrides: vocabOverrides, phrase });
-    setVocabOverrides((prev) => deletePhraseFromOverrides(prev, phrase.id));
+    setLastVocabUndo({ overrides: vocabRef.current, phrase });
+    const next = deletePhraseFromOverrides(vocabRef.current, phrase.id);
+    vocabRef.current = next;
+    setVocabOverrides(next);
+    markLocalMutation();
   };
 
   const handleUndoDelete = () => {
     if (!lastVocabUndo) return;
+    vocabRef.current = lastVocabUndo.overrides;
     setVocabOverrides(lastVocabUndo.overrides);
     setLastVocabUndo(null);
+    markLocalMutation();
   };
 
   const handleExportPhrases = () => {
@@ -120,9 +345,38 @@ export function App() {
     URL.revokeObjectURL(url);
   };
 
+  const handleImportSnapshot = (data: {
+    progress: ProgressMap;
+    vocabOverrides?: VocabOverrides;
+  }) => {
+    progressRef.current = data.progress;
+    setProgressMap(data.progress);
+    if (data.vocabOverrides) {
+      vocabRef.current = data.vocabOverrides;
+      setVocabOverrides(data.vocabOverrides);
+      setLastVocabUndo(null);
+    }
+    markLocalMutation();
+  };
+
+  const handleResetAll = () => {
+    progressRef.current = {};
+    localUpdatedAtRef.current = Date.now();
+    setProgressMap({});
+    if (syncConfigRef.current) {
+      void performSync('force_push').catch(() => {});
+    }
+  };
+
   const handleResetVocab = () => {
-    setVocabOverrides(createEmptyVocabOverrides());
+    const empty = createEmptyVocabOverrides();
+    vocabRef.current = empty;
+    localUpdatedAtRef.current = Date.now();
+    setVocabOverrides(empty);
     setLastVocabUndo(null);
+    if (syncConfigRef.current) {
+      void performSync('force_push').catch(() => {});
+    }
   };
 
   return (
@@ -132,11 +386,53 @@ export function App() {
         activeTab={activeTab}
         activeScope={scope}
         accent={accent}
+        syncConfig={syncConfig}
+        syncStatus={syncStatus}
         onChangeTab={setActiveTab}
         onSelectStatusCard={handleSelectStatusCard}
         onToggleAccent={() => setAccent((prev) => (prev === 'en-US' ? 'en-GB' : 'en-US'))}
         onOpenBackup={() => setBackupOpen(true)}
+        onOpenSync={() => setSyncModalOpen(true)}
       />
+
+      {pendingBindConfig && (
+        <div className="border-b border-indigo-200 bg-indigo-50">
+          <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+            <div className="flex items-start gap-2.5 text-xs text-indigo-950 sm:text-sm">
+              <Cloud className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600" />
+              <div>
+                <span className="font-semibold">检测到同步绑定链接</span>
+                <span className="ml-1.5 text-indigo-800">
+                  （标识：<code className="rounded bg-white/80 px-1.5 py-0.5 font-mono text-xs">{pendingBindConfig.accountId}</code>）
+                  ，确认后将关联并智能合并当前设备学习历史。
+                </span>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const target = pendingBindConfig;
+                  setPendingBindConfig(null);
+                  setSyncModalOpen(true);
+                  void handleBindAndSync(target).catch(() => {});
+                }}
+                className="rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+              >
+                确认绑定并同步
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingBindConfig(null)}
+                className="rounded-lg p-1 text-indigo-500 hover:bg-indigo-100 hover:text-indigo-800"
+                title="取消"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <main className="mx-auto max-w-4xl px-4 py-5 sm:px-6 sm:py-6">
         {activeTab === 'practice' ? (
@@ -175,13 +471,36 @@ export function App() {
       {backupOpen && (
         <BackupModal
           progressMap={progressMap}
+          vocabOverrides={vocabOverrides}
           activePhrases={activePhrases}
           hasVocabChanges={hasVocabChanges}
-          onImportProgress={(next) => setProgressMap(next)}
-          onResetAll={() => setProgressMap({})}
+          isCloudSynced={Boolean(syncConfig)}
+          onImportSnapshot={handleImportSnapshot}
+          onResetAll={handleResetAll}
           onExportPhrases={handleExportPhrases}
           onResetVocab={handleResetVocab}
+          onOpenSync={() => setSyncModalOpen(true)}
           onClose={() => setBackupOpen(false)}
+        />
+      )}
+
+      {syncModalOpen && (
+        <SyncModal
+          syncConfig={syncConfig}
+          syncStatus={syncStatus}
+          lastSyncedAt={lastSyncedAt}
+          syncError={syncError}
+          statsSummary={{
+            passed: stats.passed,
+            total: stats.total,
+            customCount: vocabOverrides.added.length,
+          }}
+          onBindAndSync={handleBindAndSync}
+          onSyncNow={() => performSync('merge')}
+          onForcePull={() => performSync('force_pull')}
+          onForcePush={() => performSync('force_push')}
+          onDisconnect={handleDisconnectSync}
+          onClose={() => setSyncModalOpen(false)}
         />
       )}
     </div>

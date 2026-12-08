@@ -44,3 +44,18 @@ export interface VocabOverrides {
   added: PhraseItem[];
   deletedIds: number[];
 }
+
+export interface SyncSnapshotV2 {
+  version: 2;
+  updatedAt: number;
+  progress: ProgressMap;
+  vocabOverrides: VocabOverrides;
+}
+
+export interface SyncConfig {
+  accountId: string;
+  passphrase: string;
+  endpoint: string;
+}
+
+export type SyncStatus = 'local' | 'idle' | 'syncing' | 'synced' | 'error';
