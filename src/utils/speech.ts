@@ -4,6 +4,15 @@ export function isSpeechSupported(): boolean {
   return typeof window !== 'undefined' && 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined';
 }
 
+export function stopSpeaking(): void {
+  if (!isSpeechSupported()) return;
+  try {
+    window.speechSynthesis.cancel();
+  } catch {
+    // Ignore cancel errors in restricted environments
+  }
+}
+
 export function speakEnglish(text: string, accent: AccentMode = 'en-US'): boolean {
   if (!isSpeechSupported()) return false;
 

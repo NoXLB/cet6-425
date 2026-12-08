@@ -22,7 +22,7 @@ import type {
 } from '../types';
 import { isComposingKeyEvent, shouldAdvanceOnGlobalEnter } from '../utils/keyboard';
 import { comparePhraseWords, generateHint, isAnswerCorrect } from '../utils/matching';
-import { speakEnglish } from '../utils/speech';
+import { speakEnglish, stopSpeaking } from '../utils/speech';
 import { getWordProgress } from '../utils/storage';
 
 interface PracticeViewProps {
@@ -125,6 +125,7 @@ export function PracticeView({
   latestProgressRef.current = progressMap;
 
   const resetCardState = () => {
+    stopSpeaking();
     lastSubmitKeyEventRef.current = null;
     setPhase('answering');
     setInputValue('');
@@ -134,6 +135,8 @@ export function PracticeView({
     setCopyInput('');
     setCopyErrorNote(false);
   };
+
+  useEffect(() => () => stopSpeaking(), []);
 
   // Rebuild queue whenever filter settings, roundNonce, or focusPhraseId changes
   useEffect(() => {
@@ -216,6 +219,7 @@ export function PracticeView({
     setOutcome(nextOutcome);
     setPhase('revealed');
     onRecordOutcome(currentPhrase.id, nextOutcome, usedHint);
+    speakEnglish(currentPhrase.en, accent);
   };
 
   const handleSkip = () => {
@@ -225,6 +229,7 @@ export function PracticeView({
     setOutcome('skip');
     setPhase('revealed');
     onRecordOutcome(currentPhrase.id, 'skip', usedHint);
+    speakEnglish(currentPhrase.en, accent);
   };
 
   const handleNext = () => {
