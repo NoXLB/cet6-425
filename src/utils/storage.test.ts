@@ -71,6 +71,7 @@ describe('backup export & import', () => {
     let map: ProgressMap = {};
     map = recordOutcome(map, 5, 'pass', false, 5000);
     map = recordOutcome(map, 6, 'fail', true, 6000);
+    map = recordOutcome(map, 305, 'pass', false, 7000);
 
     const json = exportBackupJson(map);
     const restored = parseBackupJson(json);

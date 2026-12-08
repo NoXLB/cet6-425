@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { PHRASES } from '../data/phrases';
 import {
+  comparePhraseWords,
   computeWordDiff,
   generateHint,
   isAnswerCorrect,
@@ -83,5 +84,53 @@ describe('computeWordDiff', () => {
       { text: 'economic', type: 'match' },
       { text: 'growth', type: 'match' },
     ]);
+  });
+});
+
+describe('comparePhraseWords', () => {
+  it('marks 1 correct and 1 wrong word in a two-word phrase', () => {
+    const res = comparePhraseWords('economic grow', 'economic growth');
+    expect(res).toEqual({
+      userTokens: [
+        { text: 'economic', status: 'correct' },
+        { text: 'grow', status: 'wrong' },
+      ],
+      expectedTokens: [
+        { text: 'economic', status: 'correct' },
+        { text: 'growth', status: 'wrong' },
+      ],
+      correctCount: 1,
+      wrongCount: 1,
+      missingCount: 0,
+      extraCount: 0,
+    });
+  });
+
+  it('handles missing and extra words while preserving original casing', () => {
+    const res = comparePhraseWords('very meet demand', 'Meet the demand');
+    expect(res).toEqual({
+      userTokens: [
+        { text: 'very', status: 'extra' },
+        { text: 'meet', status: 'correct' },
+        { text: 'demand', status: 'correct' },
+      ],
+      expectedTokens: [
+        { text: 'Meet', status: 'correct' },
+        { text: 'the', status: 'missing' },
+        { text: 'demand', status: 'correct' },
+      ],
+      correctCount: 2,
+      wrongCount: 0,
+      missingCount: 1,
+      extraCount: 1,
+    });
+  });
+
+  it('reports all words correct when answer matches', () => {
+    const res = comparePhraseWords('Gross domestic product', 'Gross Domestic Product');
+    expect(res.correctCount).toBe(3);
+    expect(res.wrongCount).toBe(0);
+    expect(res.missingCount).toBe(0);
+    expect(res.extraCount).toBe(0);
   });
 });

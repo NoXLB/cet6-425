@@ -170,7 +170,7 @@ export function parseBackupJson(raw: string): ProgressMap {
   const result: ProgressMap = {};
   for (const [key, val] of Object.entries(source)) {
     const id = Number(key);
-    if (!Number.isInteger(id) || id < 1 || id > 300) continue;
+    if (!Number.isInteger(id) || id < 1) continue;
     if (isValidWordProgress(val)) {
       result[id] = val;
     }

@@ -11,7 +11,6 @@ import {
   Volume2,
   XCircle,
 } from 'lucide-react';
-import { CATEGORIES } from '../data/phrases';
 import type {
   AccentMode,
   OrderMode,
@@ -21,7 +20,7 @@ import type {
   ProgressMap,
   WordStatus,
 } from '../types';
-import { computeWordDiff, generateHint, isAnswerCorrect } from '../utils/matching';
+import { comparePhraseWords, generateHint, isAnswerCorrect } from '../utils/matching';
 import { speakEnglish } from '../utils/speech';
 import { getWordProgress } from '../utils/storage';
 
@@ -87,6 +86,18 @@ export function PracticeView({
     const map = new Map<number, PhraseItem>();
     for (const p of phrases) map.set(p.id, p);
     return map;
+  }, [phrases]);
+
+  const categories = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const p of phrases) {
+      if (!seen.has(p.category)) {
+        seen.add(p.category);
+        list.push(p.category);
+      }
+    }
+    return list;
   }, [phrases]);
 
   // Keep a stable queue snapshot for the current round so grading a phrase
@@ -252,9 +263,11 @@ export function PracticeView({
     return counts;
   }, [phrases, progressMap, category]);
 
-  const diffTokens = useMemo(() => {
-    if (phase !== 'revealed' || outcome !== 'fail' || !currentPhrase) return [];
-    return computeWordDiff(submittedInput, currentPhrase.en);
+  const comparison = useMemo(() => {
+    if (phase !== 'revealed' || !currentPhrase || outcome === 'skip' || !submittedInput) {
+      return null;
+    }
+    return comparePhraseWords(submittedInput, currentPhrase.en);
   }, [phase, outcome, submittedInput, currentPhrase]);
 
   const copyMatched = currentPhrase ? isAnswerCorrect(copyInput, currentPhrase.en) : false;
@@ -299,8 +312,8 @@ export function PracticeView({
               aria-label="按主题筛选"
               className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 outline-none focus:border-indigo-400 focus:bg-white sm:text-sm"
             >
-              <option value="all">全部主题 (300)</option>
-              {CATEGORIES.map((cat) => (
+              <option value="all">全部主题 ({phrases.length})</option>
+              {categories.map((cat) => (
                 <option key={cat} value={cat}>
                   {cat}
                 </option>
@@ -537,43 +550,9 @@ export function PracticeView({
               )}
 
               {outcome === 'fail' && (
-                <div className="space-y-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-rose-900">
-                  <div className="flex items-center gap-2 text-sm font-medium">
-                    <XCircle className="h-5 w-5 shrink-0 text-rose-600" />
-                    拼写有误，已归入「没过」
-                  </div>
-                  <div className="rounded-lg bg-white/90 px-3 py-2 text-sm">
-                    <div className="mb-1 text-xs text-slate-500">逐词比对（红字为你的输入，绿字/下划线为标准词）：</div>
-                    <div className="flex flex-wrap items-center gap-1.5 font-mono text-sm">
-                      {diffTokens.map((tok, idx) => {
-                        if (tok.type === 'match') {
-                          return (
-                            <span key={idx} className="rounded bg-emerald-50 px-1.5 py-0.5 text-emerald-700">
-                              {tok.text}
-                            </span>
-                          );
-                        }
-                        if (tok.type === 'wrong' || tok.type === 'extra') {
-                          return (
-                            <span
-                              key={idx}
-                              className="rounded bg-rose-100 px-1.5 py-0.5 text-rose-700 line-through"
-                            >
-                              {tok.text}
-                            </span>
-                          );
-                        }
-                        return (
-                          <span
-                            key={idx}
-                            className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 font-semibold text-indigo-700"
-                          >
-                            {tok.text}
-                          </span>
-                        );
-                      })}
-                    </div>
-                  </div>
+                <div className="flex items-center gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-rose-900">
+                  <XCircle className="h-5 w-5 shrink-0 text-rose-600" />
+                  <div className="text-sm font-medium">拼写有误，已归入「没过」</div>
                 </div>
               )}
 
@@ -584,10 +563,132 @@ export function PracticeView({
                 </div>
               )}
 
-              {/* Standard Answer Box */}
+              {/* Word-by-Word Comparison Card (shown whenever user submitted an answer) */}
+              {comparison && (
+                <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+                    <span className="text-xs font-semibold text-slate-700">逐词对比</span>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium">
+                      {comparison.wrongCount === 0 &&
+                      comparison.missingCount === 0 &&
+                      comparison.extraCount === 0 ? (
+                        <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-emerald-700">
+                          全部 {comparison.correctCount} 词拼写一致
+                        </span>
+                      ) : (
+                        <>
+                          {comparison.correctCount > 0 && (
+                            <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-emerald-700">
+                              对 {comparison.correctCount} 词
+                            </span>
+                          )}
+                          {comparison.wrongCount > 0 && (
+                            <span className="rounded-full bg-rose-100 px-2 py-0.5 text-rose-700">
+                              错 {comparison.wrongCount} 词
+                            </span>
+                          )}
+                          {comparison.missingCount > 0 && (
+                            <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-indigo-700">
+                              漏 {comparison.missingCount} 词
+                            </span>
+                          )}
+                          {comparison.extraCount > 0 && (
+                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-slate-600">
+                              多写 {comparison.extraCount} 词
+                            </span>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Row 1: User's input */}
+                  <div>
+                    <div className="mb-1.5 text-xs font-medium text-slate-500">你的输入</div>
+                    <div className="flex flex-wrap items-center gap-1.5 font-mono text-sm">
+                      {comparison.userTokens.map((tok, idx) => {
+                        if (tok.status === 'correct') {
+                          return (
+                            <span
+                              key={idx}
+                              className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-emerald-700"
+                            >
+                              <span className="text-[11px]">✓</span>
+                              {tok.text}
+                            </span>
+                          );
+                        }
+                        if (tok.status === 'wrong') {
+                          return (
+                            <span
+                              key={idx}
+                              className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-rose-100 px-2 py-1 font-semibold text-rose-800"
+                            >
+                              <span className="text-[11px]">✗</span>
+                              <span className="line-through">{tok.text}</span>
+                            </span>
+                          );
+                        }
+                        return (
+                          <span
+                            key={idx}
+                            className="inline-flex items-center gap-1 rounded-lg border border-dashed border-rose-300 bg-rose-50 px-2 py-1 text-rose-700"
+                          >
+                            +{tok.text}
+                            <span className="rounded bg-rose-200/70 px-1 text-[10px]">多写</span>
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Row 2: Expected answer word-by-word */}
+                  <div>
+                    <div className="mb-1.5 text-xs font-medium text-slate-500">
+                      标准答案（重点看标红/漏写词）
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 font-mono text-sm">
+                      {comparison.expectedTokens.map((tok, idx) => {
+                        if (tok.status === 'correct') {
+                          return (
+                            <span
+                              key={idx}
+                              className="rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-emerald-700"
+                            >
+                              {tok.text}
+                            </span>
+                          );
+                        }
+                        if (tok.status === 'wrong') {
+                          return (
+                            <span
+                              key={idx}
+                              className="rounded-lg border-2 border-amber-400 bg-amber-100 px-2 py-1 font-bold text-amber-950"
+                              title="该词与你的输入不同，建议重点记忆"
+                            >
+                              {tok.text}
+                            </span>
+                          );
+                        }
+                        return (
+                          <span
+                            key={idx}
+                            className="inline-flex items-center gap-1 rounded-lg border border-dashed border-indigo-300 bg-indigo-50 px-2 py-1 font-semibold text-indigo-800"
+                          >
+                            {tok.text}
+                            <span className="rounded bg-indigo-200/70 px-1 text-[10px]">漏写</span>
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Complete Standard Answer Box — ALWAYS shown regardless of pass/fail/skip */}
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3.5">
                 <div>
-                  <div className="text-xs font-medium text-slate-500">标准答案</div>
+                  <div className="text-xs font-medium text-slate-500">完整标准答案</div>
                   <div className="mt-0.5 text-lg font-bold tracking-wide text-slate-900 sm:text-xl">
                     {currentPhrase.en}
                   </div>

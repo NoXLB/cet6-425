@@ -30,3 +30,17 @@ export interface WordDiffToken {
   text: string;
   type: 'match' | 'wrong' | 'missing' | 'extra';
 }
+
+export interface WordComparisonResult {
+  userTokens: Array<{ text: string; status: 'correct' | 'wrong' | 'extra' }>;
+  expectedTokens: Array<{ text: string; status: 'correct' | 'wrong' | 'missing' }>;
+  correctCount: number;
+  wrongCount: number;
+  missingCount: number;
+  extraCount: number;
+}
+
+export interface VocabOverrides {
+  added: PhraseItem[];
+  deletedIds: number[];
+}

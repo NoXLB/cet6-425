@@ -1,4 +1,4 @@
-import type { WordDiffToken } from '../types';
+import type { WordComparisonResult, WordDiffToken } from '../types';
 
 /**
  * Normalize user input or expected answer for tolerant phrase comparison:
@@ -40,6 +40,108 @@ export function generateHint(expected: string, level: 1 | 2 = 1): string {
     if (word.length <= revealCount) return word;
     return word.slice(0, revealCount) + '_'.repeat(word.length - revealCount);
   });
+}
+
+function tokenizeDisplayWords(input: string): string[] {
+  return input
+    .trim()
+    .replace(/[’‘]/g, "'")
+    .replace(/\.{2,}|…/g, ' ')
+    .replace(/\s*-\s*/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .split(' ')
+    .filter(Boolean);
+}
+
+/**
+ * Compare user input and expected answer word-by-word using LCS alignment,
+ * returning separate annotated token arrays for both rows plus summary counts.
+ */
+export function comparePhraseWords(userInput: string, expected: string): WordComparisonResult {
+  const userDisplay = tokenizeDisplayWords(userInput);
+  const expectedDisplay = tokenizeDisplayWords(expected);
+  const userNorm = userDisplay.map((w) => w.toLowerCase());
+  const expectedNorm = expectedDisplay.map((w) => w.toLowerCase());
+
+  const m = userNorm.length;
+  const n = expectedNorm.length;
+  const dp: number[][] = Array.from({ length: m + 1 }, () => Array<number>(n + 1).fill(0));
+
+  for (let i = m - 1; i >= 0; i--) {
+    for (let j = n - 1; j >= 0; j--) {
+      if (userNorm[i] === expectedNorm[j]) {
+        dp[i][j] = dp[i + 1][j + 1] + 1;
+      } else {
+        dp[i][j] = Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+  }
+
+  const anchors: Array<{ ui: number; ej: number }> = [];
+  let i = 0;
+  let j = 0;
+  while (i < m && j < n) {
+    if (userNorm[i] === expectedNorm[j]) {
+      anchors.push({ ui: i, ej: j });
+      i++;
+      j++;
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      i++;
+    } else {
+      j++;
+    }
+  }
+
+  const userTokens: WordComparisonResult['userTokens'] = [];
+  const expectedTokens: WordComparisonResult['expectedTokens'] = [];
+  let correctCount = 0;
+  let wrongCount = 0;
+  let missingCount = 0;
+  let extraCount = 0;
+
+  let prevU = 0;
+  let prevE = 0;
+
+  const pushGap = (uEnd: number, eEnd: number) => {
+    const uCount = uEnd - prevU;
+    const eCount = eEnd - prevE;
+    const paired = Math.min(uCount, eCount);
+
+    for (let k = 0; k < paired; k++) {
+      userTokens.push({ text: userDisplay[prevU + k], status: 'wrong' });
+      expectedTokens.push({ text: expectedDisplay[prevE + k], status: 'wrong' });
+      wrongCount++;
+    }
+    for (let k = paired; k < uCount; k++) {
+      userTokens.push({ text: userDisplay[prevU + k], status: 'extra' });
+      extraCount++;
+    }
+    for (let k = paired; k < eCount; k++) {
+      expectedTokens.push({ text: expectedDisplay[prevE + k], status: 'missing' });
+      missingCount++;
+    }
+  };
+
+  for (const anchor of anchors) {
+    pushGap(anchor.ui, anchor.ej);
+    userTokens.push({ text: userDisplay[anchor.ui], status: 'correct' });
+    expectedTokens.push({ text: expectedDisplay[anchor.ej], status: 'correct' });
+    correctCount++;
+    prevU = anchor.ui + 1;
+    prevE = anchor.ej + 1;
+  }
+
+  pushGap(m, n);
+
+  return {
+    userTokens,
+    expectedTokens,
+    correctCount,
+    wrongCount,
+    missingCount,
+    extraCount,
+  };
 }
 
 /**
