@@ -86,4 +86,48 @@ describe('Cloudflare sync worker', () => {
     );
     expect(oversized.status).toBe(413);
   });
+
+  it('accepts snapshot with vocabOverrides.edited and rejects non-object edited', async () => {
+    const env = createMemoryEnv();
+    const withEdited = {
+      version: 2,
+      updatedAt: 6000,
+      progress: {},
+      vocabOverrides: {
+        added: [],
+        deletedIds: [],
+        edited: {
+          1: { zh: '改革开放', en: 'reform and opening up', category: '经济改革', updatedAt: 6000 },
+        },
+      },
+    };
+
+    const okRes = await handleRequest(
+      new Request(`https://worker.test/api/sync/${validKey}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(withEdited),
+      }),
+      env,
+    );
+    expect(okRes.status).toBe(200);
+
+    const getRes = await handleRequest(new Request(`https://worker.test/api/sync/${validKey}`), env);
+    expect(await getRes.json()).toEqual(withEdited);
+
+    const badEdited = await handleRequest(
+      new Request(`https://worker.test/api/sync/${validKey}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          version: 2,
+          updatedAt: 6000,
+          progress: {},
+          vocabOverrides: { added: [], deletedIds: [], edited: [] },
+        }),
+      }),
+      env,
+    );
+    expect(badEdited.status).toBe(400);
+  });
 });

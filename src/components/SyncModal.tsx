@@ -30,7 +30,7 @@ interface SyncModalProps {
   syncStatus: SyncStatus;
   lastSyncedAt: number | null;
   syncError: string | null;
-  statsSummary: { passed: number; total: number; customCount: number };
+  statsSummary: { passed: number; total: number; customCount: number; editedCount?: number };
   onBindAndSync: (config: SyncConfig) => Promise<void>;
   onSyncNow: () => Promise<void>;
   onForcePull: () => Promise<void>;
@@ -394,7 +394,10 @@ export function SyncModal({
                   <div>
                     当前进度：{statsSummary.passed} / {statsSummary.total} 已掌握
                   </div>
-                  <div>自定义词条：{statsSummary.customCount} 条</div>
+                  <div>
+                    自定义词条：{statsSummary.customCount} 条
+                    {(statsSummary.editedCount ?? 0) > 0 && ` · 已改搭配：${statsSummary.editedCount} 条`}
+                  </div>
                   <div className="col-span-2">最近同步：{formatSyncTime(lastSyncedAt)}</div>
                   <div className="col-span-2 truncate text-slate-400">
                     服务地址：{syncConfig.endpoint}

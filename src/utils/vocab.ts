@@ -1,10 +1,27 @@
-import type { PhraseItem, VocabOverrides } from '../types';
+import type { PhraseEditOverride, PhraseItem, VocabOverrides } from '../types';
 import { normalizeForComparison } from './matching';
 
 export const VOCAB_STORAGE_KEY = 'cet6_vocab_overrides_v1';
 
 export function createEmptyVocabOverrides(): VocabOverrides {
   return { added: [], deletedIds: [] };
+}
+
+function isValidPhraseEditOverride(value: unknown): value is PhraseEditOverride {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const v = value as Record<string, unknown>;
+  return (
+    typeof v.zh === 'string' &&
+    v.zh.trim().length > 0 &&
+    typeof v.en === 'string' &&
+    v.en.trim().length > 0 &&
+    typeof v.category === 'string' &&
+    v.category.trim().length > 0 &&
+    typeof v.updatedAt === 'number' &&
+    Number.isFinite(v.updatedAt) &&
+    v.updatedAt >= 0 &&
+    (v.reverted === undefined || typeof v.reverted === 'boolean')
+  );
 }
 
 export function sanitizeVocabOverrides(raw: unknown): VocabOverrides {
@@ -24,7 +41,31 @@ export function sanitizeVocabOverrides(raw: unknown): VocabOverrides {
         ),
       )
     : [];
-  return { added, deletedIds };
+
+  let edited: Record<number, PhraseEditOverride> | undefined;
+  if (obj.edited && typeof obj.edited === 'object' && !Array.isArray(obj.edited)) {
+    const parsedEdited: Record<number, PhraseEditOverride> = {};
+    for (const [rawKey, rawVal] of Object.entries(obj.edited as Record<string, unknown>)) {
+      const id = Number(rawKey);
+      if (!Number.isInteger(id) || id <= 0) continue;
+      if (!isValidPhraseEditOverride(rawVal)) continue;
+      const entry: PhraseEditOverride = {
+        zh: rawVal.zh.trim(),
+        en: rawVal.en.trim(),
+        category: rawVal.category.trim(),
+        updatedAt: rawVal.updatedAt,
+      };
+      if (rawVal.reverted === true) {
+        entry.reverted = true;
+      }
+      parsedEdited[id] = entry;
+    }
+    if (Object.keys(parsedEdited).length > 0) {
+      edited = parsedEdited;
+    }
+  }
+
+  return edited ? { added, deletedIds, edited } : { added, deletedIds };
 }
 
 export function loadVocabOverrides(): VocabOverrides {
@@ -68,11 +109,92 @@ function isValidPhraseItem(value: unknown): value is PhraseItem {
   );
 }
 
+function applyPhraseEdit(phrase: PhraseItem, overrides: VocabOverrides): PhraseItem {
+  const edit = overrides.edited?.[phrase.id];
+  if (!edit || edit.reverted) {
+    return phrase;
+  }
+  return {
+    ...phrase,
+    zh: edit.zh,
+    en: edit.en,
+    category: edit.category,
+  };
+}
+
 export function getActivePhrases(basePhrases: PhraseItem[], overrides: VocabOverrides): PhraseItem[] {
   const deletedSet = new Set(overrides.deletedIds);
-  const activeBase = basePhrases.filter((p) => !deletedSet.has(p.id));
-  const activeAdded = overrides.added.filter((p) => !deletedSet.has(p.id));
+  const activeBase = basePhrases
+    .filter((p) => !deletedSet.has(p.id))
+    .map((p) => applyPhraseEdit(p, overrides));
+  const activeAdded = overrides.added
+    .filter((p) => !deletedSet.has(p.id))
+    .map((p) => applyPhraseEdit(p, overrides));
   return [...activeBase, ...activeAdded];
+}
+
+export function getOriginalPhraseMap(
+  basePhrases: PhraseItem[],
+  overrides: VocabOverrides,
+): Map<number, PhraseItem> {
+  const map = new Map<number, PhraseItem>();
+  for (const p of basePhrases) {
+    map.set(p.id, p);
+  }
+  for (const p of overrides.added) {
+    map.set(p.id, p);
+  }
+  return map;
+}
+
+export function isPhraseActivelyEdited(
+  basePhrases: PhraseItem[],
+  overrides: VocabOverrides,
+  id: number,
+): boolean {
+  const edit = overrides.edited?.[id];
+  if (!edit || edit.reverted) return false;
+  const original = getOriginalPhraseMap(basePhrases, overrides).get(id);
+  if (!original) return false;
+  return (
+    edit.zh !== original.zh ||
+    edit.en !== original.en ||
+    edit.category !== original.category
+  );
+}
+
+export function getEditedPhraseIds(
+  basePhrases: PhraseItem[],
+  overrides: VocabOverrides,
+): Set<number> {
+  const result = new Set<number>();
+  if (!overrides.edited) return result;
+  const originalMap = getOriginalPhraseMap(basePhrases, overrides);
+  for (const [rawId, edit] of Object.entries(overrides.edited)) {
+    const id = Number(rawId);
+    if (!Number.isInteger(id) || id <= 0 || edit.reverted) continue;
+    const original = originalMap.get(id);
+    if (!original) continue;
+    if (
+      edit.zh !== original.zh ||
+      edit.en !== original.en ||
+      edit.category !== original.category
+    ) {
+      result.add(id);
+    }
+  }
+  return result;
+}
+
+export function hasActiveVocabChanges(
+  basePhrases: PhraseItem[],
+  overrides: VocabOverrides,
+): boolean {
+  return (
+    overrides.added.length > 0 ||
+    overrides.deletedIds.length > 0 ||
+    getEditedPhraseIds(basePhrases, overrides).size > 0
+  );
 }
 
 export function getNextPhraseId(basePhrases: PhraseItem[], overrides: VocabOverrides): number {
@@ -132,32 +254,177 @@ export function addPhrasesToOverrides(
     newItems.push({ id: nextId++, zh, en, category });
   }
 
+  const nextOverrides: VocabOverrides = {
+    added: [...overrides.added, ...newItems],
+    deletedIds: overrides.deletedIds,
+  };
+  if (overrides.edited && Object.keys(overrides.edited).length > 0) {
+    nextOverrides.edited = overrides.edited;
+  }
+
   return {
-    nextOverrides: {
-      added: [...overrides.added, ...newItems],
-      deletedIds: overrides.deletedIds,
-    },
+    nextOverrides,
     addedCount: newItems.length,
     skippedCount,
     addedItems: newItems,
   };
 }
 
+export type EditPhraseResult =
+  | {
+      ok: true;
+      nextOverrides: VocabOverrides;
+      changed: boolean;
+      englishChanged: boolean;
+    }
+  | {
+      ok: false;
+      error: string;
+    };
+
+export function editPhraseInOverrides(
+  basePhrases: PhraseItem[],
+  overrides: VocabOverrides,
+  id: number,
+  patch: { zh: string; en: string; category?: string },
+  now = Date.now(),
+): EditPhraseResult {
+  const original = getOriginalPhraseMap(basePhrases, overrides).get(id);
+  const active = getActivePhrases(basePhrases, overrides);
+  const current = active.find((p) => p.id === id);
+  if (!original || !current) {
+    return { ok: false, error: '未找到该词条' };
+  }
+
+  const zh = patch.zh.trim();
+  const en = patch.en.trim();
+  const category = patch.category?.trim() || current.category;
+  if (!zh || !en) {
+    return { ok: false, error: '中文和英文搭配不能为空' };
+  }
+
+  const nextKey = makeDedupeKey(zh, en);
+  const duplicate = active.some((p) => p.id !== id && makeDedupeKey(p.zh, p.en) === nextKey);
+  if (duplicate) {
+    return { ok: false, error: '词表中已存在完全相同的中英文搭配' };
+  }
+
+  const changed = zh !== current.zh || en !== current.en || category !== current.category;
+  const englishChanged = normalizeForComparison(en) !== normalizeForComparison(current.en);
+  const matchesOriginal =
+    zh === original.zh && en === original.en && category === original.category;
+
+  const existingEdit = overrides.edited?.[id];
+  let nextEdited = overrides.edited ? { ...overrides.edited } : undefined;
+
+  if (matchesOriginal) {
+    if (existingEdit && !existingEdit.reverted) {
+      nextEdited = nextEdited ?? {};
+      nextEdited[id] = {
+        zh: original.zh,
+        en: original.en,
+        category: original.category,
+        updatedAt: now,
+        reverted: true,
+      };
+    } else {
+      return {
+        ok: true,
+        nextOverrides: overrides,
+        changed: false,
+        englishChanged: false,
+      };
+    }
+  } else {
+    nextEdited = nextEdited ?? {};
+    nextEdited[id] = {
+      zh,
+      en,
+      category,
+      updatedAt: now,
+    };
+  }
+
+  const nextOverrides: VocabOverrides = {
+    added: overrides.added,
+    deletedIds: overrides.deletedIds,
+  };
+  if (nextEdited && Object.keys(nextEdited).length > 0) {
+    nextOverrides.edited = nextEdited;
+  }
+
+  return {
+    ok: true,
+    nextOverrides,
+    changed,
+    englishChanged,
+  };
+}
+
+export function revertPhraseEditInOverrides(
+  basePhrases: PhraseItem[],
+  overrides: VocabOverrides,
+  id: number,
+  now = Date.now(),
+): VocabOverrides {
+  const original = getOriginalPhraseMap(basePhrases, overrides).get(id);
+  const existingEdit = overrides.edited?.[id];
+  if (!original || !existingEdit || existingEdit.reverted) {
+    return overrides;
+  }
+
+  const nextEdited: Record<number, PhraseEditOverride> = {
+    ...overrides.edited,
+    [id]: {
+      zh: original.zh,
+      en: original.en,
+      category: original.category,
+      updatedAt: now,
+      reverted: true,
+    },
+  };
+
+  return {
+    added: overrides.added,
+    deletedIds: overrides.deletedIds,
+    edited: nextEdited,
+  };
+}
+
 export function deletePhraseFromOverrides(overrides: VocabOverrides, id: number): VocabOverrides {
   const isCustom = overrides.added.some((p) => p.id === id);
   if (isCustom) {
-    return {
+    let nextEdited: Record<number, PhraseEditOverride> | undefined;
+    if (overrides.edited && id in overrides.edited) {
+      const copy = { ...overrides.edited };
+      delete copy[id];
+      if (Object.keys(copy).length > 0) {
+        nextEdited = copy;
+      }
+    } else if (overrides.edited && Object.keys(overrides.edited).length > 0) {
+      nextEdited = overrides.edited;
+    }
+
+    const next: VocabOverrides = {
       added: overrides.added.filter((p) => p.id !== id),
       deletedIds: overrides.deletedIds,
     };
+    if (nextEdited) {
+      next.edited = nextEdited;
+    }
+    return next;
   }
   if (overrides.deletedIds.includes(id)) {
     return overrides;
   }
-  return {
+  const next: VocabOverrides = {
     added: overrides.added,
     deletedIds: [...overrides.deletedIds, id],
   };
+  if (overrides.edited && Object.keys(overrides.edited).length > 0) {
+    next.edited = overrides.edited;
+  }
+  return next;
 }
 
 export interface ParsedPhraseInput {

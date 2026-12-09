@@ -45,7 +45,7 @@ export function BackupModal({
     a.download = `cet6-backup-${date}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    setMessage({ type: 'ok', text: '完整备份文件（含进度与自定义词条）已导出下载' });
+    setMessage({ type: 'ok', text: '完整备份文件（含进度、自定义与已修改词条）已导出下载' });
   };
 
   const handleCopy = async () => {
@@ -64,6 +64,9 @@ export function BackupModal({
       const customCount = parsed.vocabOverrides
         ? parsed.vocabOverrides.added.length
         : 0;
+      const editedCount = parsed.vocabOverrides?.edited
+        ? Object.values(parsed.vocabOverrides.edited).filter((e) => !e.reverted).length
+        : 0;
       onImportSnapshot({
         progress: parsed.progress,
         vocabOverrides: parsed.vocabOverrides,
@@ -71,7 +74,9 @@ export function BackupModal({
       setMessage({
         type: 'ok',
         text: parsed.vocabOverrides
-          ? `成功恢复 ${count} 条背诵记录与 ${customCount} 条自定义词条`
+          ? `成功恢复 ${count} 条背诵记录、${customCount} 条自定义词条${
+              editedCount > 0 ? `与 ${editedCount} 条修改搭配` : ''
+            }`
           : `成功恢复 ${count} 条背诵记录（旧版备份，保留本地自定义词表）`,
       });
       setPasteText('');
@@ -141,7 +146,7 @@ export function BackupModal({
           <div>
             <p className="font-medium text-slate-800">1. 导出学习备份</p>
             <p className="mt-0.5 text-xs text-slate-500">
-              备份包含当前背诵进度与自定义词条（向下兼容旧版进度备份）。
+              备份包含当前背诵进度、自定义与已修改词条（向下兼容旧版进度备份）。
             </p>
             <div className="mt-2.5 flex flex-wrap gap-2">
               <button
@@ -198,7 +203,7 @@ export function BackupModal({
           <div className="border-t border-slate-100 pt-4">
             <p className="font-medium text-slate-800">3. 词表维护（当前共 {activePhrases.length} 词）</p>
             <p className="mt-0.5 text-xs text-slate-500">
-              网页内增删的词条会保存在本地；如需永久同步到 GitHub 仓库，可下载 <code className="rounded bg-slate-100 px-1">phrases.json</code> 并替换源码中的 <code className="rounded bg-slate-100 px-1">src/data/phrases.json</code>。
+              网页内增删或修改的词条会保存在本地；如需永久同步到 GitHub 仓库，可下载 <code className="rounded bg-slate-100 px-1">phrases.json</code> 并替换源码中的 <code className="rounded bg-slate-100 px-1">src/data/phrases.json</code>。
             </p>
             <div className="mt-2.5 flex flex-wrap items-center gap-2">
               <button

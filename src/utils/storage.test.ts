@@ -109,4 +109,23 @@ describe('backup export & import', () => {
     expect(restoredV1.progress).toEqual(map);
     expect(restoredV1.vocabOverrides).toBeUndefined();
   });
+
+  it('round-trips v2 full backup including vocabOverrides.edited and reverted tombstones', () => {
+    let map: ProgressMap = {};
+    map = recordOutcome(map, 2, 'pass', false, 3333);
+    const vocab = {
+      added: [{ id: 301, zh: '新词', en: 'new phrase', category: '自定义' }],
+      deletedIds: [],
+      edited: {
+        2: { zh: '经济稳健增长', en: 'steady economic growth', category: '经济改革', updatedAt: 4000 },
+        3: { zh: '社会主义市场经济', en: 'socialist market economy', category: '经济改革', updatedAt: 4500, reverted: true },
+      },
+    };
+
+    const v2Json = exportFullBackupJson(map, vocab, 5000);
+    const restored = parseFullBackupJson(v2Json);
+    expect(restored.progress).toEqual(map);
+    expect(restored.vocabOverrides).toEqual(vocab);
+    expect(restored.updatedAt).toBe(5000);
+  });
 });

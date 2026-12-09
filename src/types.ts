@@ -40,9 +40,18 @@ export interface WordComparisonResult {
   extraCount: number;
 }
 
+export interface PhraseEditOverride {
+  zh: string;
+  en: string;
+  category: string;
+  updatedAt: number;
+  reverted?: boolean;
+}
+
 export interface VocabOverrides {
   added: PhraseItem[];
   deletedIds: number[];
+  edited?: Record<number, PhraseEditOverride>;
 }
 
 export interface SyncSnapshotV2 {

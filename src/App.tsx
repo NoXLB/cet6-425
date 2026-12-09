@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Cloud, X } from 'lucide-react';
 import { BackupModal } from './components/BackupModal';
+import { EditPhraseModal } from './components/EditPhraseModal';
 import { PracticeView } from './components/PracticeView';
 import { StatsBar, type ActiveTab } from './components/StatsBar';
 import { SyncModal } from './components/SyncModal';
@@ -40,11 +41,17 @@ import {
   addPhrasesToOverrides,
   createEmptyVocabOverrides,
   deletePhraseFromOverrides,
+  editPhraseInOverrides,
   exportPhrasesJson,
   getActivePhrases,
+  getEditedPhraseIds,
+  getOriginalPhraseMap,
+  hasActiveVocabChanges,
   loadVocabOverrides,
+  revertPhraseEditInOverrides,
   saveVocabOverrides,
 } from './utils/vocab';
+import { getWordProgress } from './utils/storage';
 
 type SyncMode = 'merge' | 'force_pull' | 'force_push';
 
@@ -68,6 +75,7 @@ export function App() {
   const [order, setOrder] = useState<OrderMode>('sequential');
   const [accent, setAccent] = useState<AccentMode>('en-US');
   const [focusPhraseId, setFocusPhraseId] = useState<number | null>(null);
+  const [editingPhraseId, setEditingPhraseId] = useState<number | null>(null);
   const [backupOpen, setBackupOpen] = useState(false);
 
   const [syncConfig, setSyncConfig] = useState<SyncConfig | null>(() => loadSyncConfig());
@@ -110,13 +118,39 @@ export function App() {
     [vocabOverrides],
   );
 
+  const baseIds = useMemo(() => new Set(PHRASES.map((p) => p.id)), []);
+
   const customIds = useMemo(
     () => new Set(vocabOverrides.added.map((p) => p.id)),
     [vocabOverrides.added],
   );
 
-  const hasVocabChanges =
-    vocabOverrides.added.length > 0 || vocabOverrides.deletedIds.length > 0;
+  const originalPhraseById = useMemo(
+    () => getOriginalPhraseMap(PHRASES, vocabOverrides),
+    [vocabOverrides],
+  );
+
+  const editedIds = useMemo(
+    () => getEditedPhraseIds(PHRASES, vocabOverrides),
+    [vocabOverrides],
+  );
+
+  const allCategories = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const p of activePhrases) {
+      if (!seen.has(p.category)) {
+        seen.add(p.category);
+        list.push(p.category);
+      }
+    }
+    return list;
+  }, [activePhrases]);
+
+  const hasVocabChanges = useMemo(
+    () => hasActiveVocabChanges(PHRASES, vocabOverrides),
+    [vocabOverrides],
+  );
 
   const stats = useMemo(() => getStats(activePhrases, progressMap), [activePhrases, progressMap]);
 
@@ -334,6 +368,47 @@ export function App() {
     markLocalMutation();
   };
 
+  const handleSaveEditPhrase = (
+    id: number,
+    patch: { zh: string; en: string; category: string },
+    options: { resetStatusToUnseen: boolean },
+  ): { ok: true } | { ok: false; error: string } => {
+    const res = editPhraseInOverrides(PHRASES, vocabRef.current, id, patch);
+    if (!res.ok) {
+      return { ok: false, error: res.error };
+    }
+
+    let mutated = false;
+    if (res.changed) {
+      vocabRef.current = res.nextOverrides;
+      setVocabOverrides(res.nextOverrides);
+      mutated = true;
+    }
+
+    if (options.resetStatusToUnseen && res.englishChanged) {
+      const nextProgress = setWordStatus(progressRef.current, id, 'unseen');
+      if (nextProgress !== progressRef.current) {
+        progressRef.current = nextProgress;
+        setProgressMap(nextProgress);
+        mutated = true;
+      }
+    }
+
+    if (mutated) {
+      markLocalMutation();
+    }
+    return { ok: true };
+  };
+
+  const handleRevertEditPhrase = (id: number) => {
+    const next = revertPhraseEditInOverrides(PHRASES, vocabRef.current, id);
+    if (next !== vocabRef.current) {
+      vocabRef.current = next;
+      setVocabOverrides(next);
+      markLocalMutation();
+    }
+  };
+
   const handleExportPhrases = () => {
     const json = exportPhrasesJson(activePhrases);
     const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
@@ -378,6 +453,11 @@ export function App() {
       void performSync('force_push').catch(() => {});
     }
   };
+
+  const editingPhrase =
+    editingPhraseId !== null ? activePhrases.find((p) => p.id === editingPhraseId) ?? null : null;
+  const editingOriginalPhrase =
+    editingPhraseId !== null ? originalPhraseById.get(editingPhraseId) ?? null : null;
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
@@ -438,27 +518,32 @@ export function App() {
         {activeTab === 'practice' ? (
           <PracticeView
             phrases={activePhrases}
+            editedIds={editedIds}
             progressMap={progressMap}
             scope={scope}
             category={category}
             order={order}
             accent={accent}
             focusPhraseId={focusPhraseId}
+            modalOpen={backupOpen || syncModalOpen || editingPhraseId !== null}
             onClearFocusPhrase={() => setFocusPhraseId(null)}
             onChangeScope={setScope}
             onChangeCategory={setCategory}
             onChangeOrder={setOrder}
             onRecordOutcome={handleRecordOutcome}
+            onOpenEditPhrase={(id) => setEditingPhraseId(id)}
           />
         ) : (
           <WordListView
             phrases={activePhrases}
             customIds={customIds}
+            editedIds={editedIds}
             progressMap={progressMap}
             accent={accent}
             deletedNotice={lastVocabUndo?.phrase ?? null}
             onSetStatus={handleSetStatus}
             onPracticePhrase={handlePracticePhrase}
+            onOpenEditPhrase={(id) => setEditingPhraseId(id)}
             onAddPhrases={handleAddPhrases}
             onDeletePhrase={handleDeletePhrase}
             onUndoDelete={handleUndoDelete}
@@ -467,6 +552,20 @@ export function App() {
           />
         )}
       </main>
+
+      {editingPhrase && editingOriginalPhrase && (
+        <EditPhraseModal
+          phrase={editingPhrase}
+          originalPhrase={editingOriginalPhrase}
+          isEdited={editedIds.has(editingPhrase.id)}
+          isBuiltIn={baseIds.has(editingPhrase.id)}
+          progress={getWordProgress(progressMap, editingPhrase.id)}
+          categories={allCategories}
+          onSave={(patch, options) => handleSaveEditPhrase(editingPhrase.id, patch, options)}
+          onRevert={() => handleRevertEditPhrase(editingPhrase.id)}
+          onClose={() => setEditingPhraseId(null)}
+        />
+      )}
 
       {backupOpen && (
         <BackupModal
@@ -494,6 +593,7 @@ export function App() {
             passed: stats.passed,
             total: stats.total,
             customCount: vocabOverrides.added.length,
+            editedCount: editedIds.size,
           }}
           onBindAndSync={handleBindAndSync}
           onSyncNow={() => performSync('merge')}

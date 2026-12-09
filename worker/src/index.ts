@@ -45,7 +45,7 @@ function isValidSnapshotV2(value: unknown): value is {
   version: 2;
   updatedAt: number;
   progress: Record<string, unknown>;
-  vocabOverrides: { added: unknown[]; deletedIds: unknown[] };
+  vocabOverrides: { added: unknown[]; deletedIds: unknown[]; edited?: Record<string, unknown> };
 } {
   if (!isPlainObject(value)) return false;
   if (value.version !== 2) return false;
@@ -56,6 +56,9 @@ function isValidSnapshotV2(value: unknown): value is {
   if (!isPlainObject(value.vocabOverrides)) return false;
   if (!Array.isArray(value.vocabOverrides.added)) return false;
   if (!Array.isArray(value.vocabOverrides.deletedIds)) return false;
+  if (value.vocabOverrides.edited !== undefined && !isPlainObject(value.vocabOverrides.edited)) {
+    return false;
+  }
   return true;
 }
 

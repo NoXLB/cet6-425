@@ -1,4 +1,10 @@
-import type { PhraseItem, ProgressMap, SyncSnapshotV2, WordProgress } from '../types';
+import type {
+  PhraseEditOverride,
+  PhraseItem,
+  ProgressMap,
+  SyncSnapshotV2,
+  WordProgress,
+} from '../types';
 import { makeDedupeKey } from './vocab';
 
 function nextFreeId(usedIds: Set<number>): number {
@@ -71,6 +77,54 @@ function areProgressMapsEqual(a: ProgressMap, b: ProgressMap): boolean {
   return true;
 }
 
+function mergeEditOverride(a: PhraseEditOverride, b: PhraseEditOverride): PhraseEditOverride {
+  if (b.updatedAt > a.updatedAt) {
+    return { ...b };
+  }
+  return { ...a };
+}
+
+function remapEdited(
+  edited: Record<number, PhraseEditOverride> | undefined,
+  idMap: Map<number, number>,
+): Record<number, PhraseEditOverride> {
+  const result: Record<number, PhraseEditOverride> = {};
+  if (!edited) return result;
+  for (const [rawKey, value] of Object.entries(edited)) {
+    const originalId = Number(rawKey);
+    if (!Number.isInteger(originalId) || originalId < 1) continue;
+    const targetId = idMap.get(originalId) ?? originalId;
+    const existing = result[targetId];
+    result[targetId] = existing ? mergeEditOverride(existing, value) : { ...value };
+  }
+  return result;
+}
+
+function areEditedMapsEqual(
+  a: Record<number, PhraseEditOverride> | undefined,
+  b: Record<number, PhraseEditOverride> | undefined,
+): boolean {
+  const keysA = a ? Object.keys(a) : [];
+  const keysB = b ? Object.keys(b) : [];
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    const id = Number(key);
+    const valA = a?.[id];
+    const valB = b?.[id];
+    if (!valA || !valB) return false;
+    if (
+      valA.zh !== valB.zh ||
+      valA.en !== valB.en ||
+      valA.category !== valB.category ||
+      Boolean(valA.reverted) !== Boolean(valB.reverted) ||
+      valA.updatedAt !== valB.updatedAt
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function areSnapshotsContentEqual(a: SyncSnapshotV2, b: SyncSnapshotV2): boolean {
   if (a.vocabOverrides.deletedIds.length !== b.vocabOverrides.deletedIds.length) {
     return false;
@@ -97,6 +151,10 @@ export function areSnapshotsContentEqual(a: SyncSnapshotV2, b: SyncSnapshotV2): 
     ) {
       return false;
     }
+  }
+
+  if (!areEditedMapsEqual(a.vocabOverrides.edited, b.vocabOverrides.edited)) {
+    return false;
   }
 
   return areProgressMapsEqual(a.progress, b.progress);
@@ -172,14 +230,39 @@ export function mergeSnapshots(
     }
   }
 
+  const remappedRemoteEdited = remapEdited(remote.vocabOverrides.edited, remoteIdMap);
+  const remappedLocalEdited = remapEdited(local.vocabOverrides.edited, localIdMap);
+  const mergedEdited: Record<number, PhraseEditOverride> = {};
+  const allEditedIds = new Set<number>([
+    ...Object.keys(remappedRemoteEdited).map(Number),
+    ...Object.keys(remappedLocalEdited).map(Number),
+  ]);
+
+  for (const id of allEditedIds) {
+    const localEdit = remappedLocalEdited[id];
+    const remoteEdit = remappedRemoteEdited[id];
+    if (localEdit && remoteEdit) {
+      mergedEdited[id] = mergeEditOverride(localEdit, remoteEdit);
+    } else if (localEdit) {
+      mergedEdited[id] = { ...localEdit };
+    } else if (remoteEdit) {
+      mergedEdited[id] = { ...remoteEdit };
+    }
+  }
+
+  const vocabOverrides: SyncSnapshotV2['vocabOverrides'] = {
+    added,
+    deletedIds: mergedDeletedIds,
+  };
+  if (Object.keys(mergedEdited).length > 0) {
+    vocabOverrides.edited = mergedEdited;
+  }
+
   const draft: SyncSnapshotV2 = {
     version: 2,
     updatedAt: Math.max(local.updatedAt, remote.updatedAt, now),
     progress: mergedProgress,
-    vocabOverrides: {
-      added,
-      deletedIds: mergedDeletedIds,
-    },
+    vocabOverrides,
   };
 
   if (areSnapshotsContentEqual(draft, remote)) {

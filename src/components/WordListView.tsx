@@ -6,6 +6,7 @@ import {
   Eye,
   EyeOff,
   PenLine,
+  Pencil,
   Plus,
   Search,
   Trash2,
@@ -21,11 +22,13 @@ import { parseImportedPhrases } from '../utils/vocab';
 interface WordListViewProps {
   phrases: PhraseItem[];
   customIds: Set<number>;
+  editedIds: Set<number>;
   progressMap: ProgressMap;
   accent: AccentMode;
   deletedNotice: PhraseItem | null;
   onSetStatus: (id: number, status: WordStatus) => void;
   onPracticePhrase: (id: number) => void;
+  onOpenEditPhrase: (id: number) => void;
   onAddPhrases: (items: Array<{ zh: string; en: string; category?: string }>) => {
     addedCount: number;
     skippedCount: number;
@@ -46,11 +49,13 @@ const STATUS_FILTERS: Array<{ value: 'all' | WordStatus; label: string }> = [
 export function WordListView({
   phrases,
   customIds,
+  editedIds,
   progressMap,
   accent,
   deletedNotice,
   onSetStatus,
   onPracticePhrase,
+  onOpenEditPhrase,
   onAddPhrases,
   onDeletePhrase,
   onUndoDelete,
@@ -374,6 +379,7 @@ export function WordListView({
               const prog = getWordProgress(progressMap, item.id);
               const masked = hideEnglish && !revealedIds[item.id];
               const isCustom = customIds.has(item.id);
+              const isEdited = editedIds.has(item.id);
               return (
                 <li
                   key={item.id}
@@ -391,6 +397,11 @@ export function WordListView({
                       {isCustom && (
                         <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[11px] font-medium text-indigo-600">
                           自定义
+                        </span>
+                      )}
+                      {isEdited && (
+                        <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-800">
+                          已改
                         </span>
                       )}
                     </div>
@@ -458,6 +469,16 @@ export function WordListView({
                     >
                       <PenLine className="h-3.5 w-3.5" />
                       去默写
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onOpenEditPhrase(item.id)}
+                      title="修改搭配"
+                      aria-label={`编辑 ${item.zh}`}
+                      className="rounded-xl border border-transparent p-1.5 text-slate-400 transition hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-600"
+                    >
+                      <Pencil className="h-4 w-4" />
                     </button>
 
                     <button

@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   HelpCircle,
   Lightbulb,
+  Pencil,
   RotateCcw,
   Shuffle,
   SkipForward,
@@ -27,17 +28,20 @@ import { getWordProgress } from '../utils/storage';
 
 interface PracticeViewProps {
   phrases: PhraseItem[];
+  editedIds: Set<number>;
   progressMap: ProgressMap;
   scope: PracticeScope;
   category: string;
   order: OrderMode;
   accent: AccentMode;
   focusPhraseId: number | null;
+  modalOpen: boolean;
   onClearFocusPhrase: () => void;
   onChangeScope: (scope: PracticeScope) => void;
   onChangeCategory: (category: string) => void;
   onChangeOrder: (order: OrderMode) => void;
   onRecordOutcome: (id: number, outcome: OutcomeType, usedHint: boolean) => void;
+  onOpenEditPhrase: (id: number) => void;
 }
 
 const SCOPE_OPTIONS: Array<{ value: PracticeScope; label: string }> = [
@@ -71,23 +75,28 @@ function shuffleIds(ids: number[]): number[] {
 
 export function PracticeView({
   phrases,
+  editedIds,
   progressMap,
   scope,
   category,
   order,
   accent,
   focusPhraseId,
+  modalOpen,
   onClearFocusPhrase,
   onChangeScope,
   onChangeCategory,
   onChangeOrder,
   onRecordOutcome,
+  onOpenEditPhrase,
 }: PracticeViewProps) {
   const phraseById = useMemo(() => {
     const map = new Map<number, PhraseItem>();
     for (const p of phrases) map.set(p.id, p);
     return map;
   }, [phrases]);
+
+  const phraseIdsSignature = useMemo(() => phrases.map((p) => p.id).join(','), [phrases]);
 
   const categories = useMemo(() => {
     const seen = new Set<string>();
@@ -123,6 +132,10 @@ export function PracticeView({
   const handleNextRef = useRef<() => void>(() => {});
   const latestProgressRef = useRef(progressMap);
   latestProgressRef.current = progressMap;
+  const latestPhrasesRef = useRef(phrases);
+  latestPhrasesRef.current = phrases;
+  const latestPhraseByIdRef = useRef(phraseById);
+  latestPhraseByIdRef.current = phraseById;
 
   const resetCardState = () => {
     stopSpeaking();
@@ -138,10 +151,11 @@ export function PracticeView({
 
   useEffect(() => () => stopSpeaking(), []);
 
-  // Rebuild queue whenever filter settings, roundNonce, or focusPhraseId changes
+  // Rebuild queue whenever filter settings, roundNonce, focusPhraseId, or phrase ID set changes.
+  // In-place text edits keep the same IDs and update currentPhrase live without resetting the round.
   useEffect(() => {
     const map = latestProgressRef.current;
-    const filteredIds = phrases
+    const filteredIds = latestPhrasesRef.current
       .filter((p) => {
         if (category !== 'all' && p.category !== category) return false;
         const status = getWordProgress(map, p.id).status;
@@ -151,7 +165,7 @@ export function PracticeView({
 
     let nextQueue = order === 'random' ? shuffleIds(filteredIds) : filteredIds;
 
-    if (focusPhraseId !== null && phraseById.has(focusPhraseId)) {
+    if (focusPhraseId !== null && latestPhraseByIdRef.current.has(focusPhraseId)) {
       nextQueue = [focusPhraseId, ...nextQueue.filter((id) => id !== focusPhraseId)];
       onClearFocusPhrase();
     }
@@ -161,7 +175,7 @@ export function PracticeView({
     setRoundFinished(false);
     resetCardState();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scope, category, order, roundNonce, focusPhraseId, phrases, phraseById]);
+  }, [scope, category, order, roundNonce, focusPhraseId, phraseIdsSignature]);
 
   const currentPhrase = !roundFinished && queue[currentIndex] !== undefined
     ? phraseById.get(queue[currentIndex]) ?? null
@@ -177,9 +191,9 @@ export function PracticeView({
     }
   }, [phase, currentPhrase?.id]);
 
-  // Global Enter shortcut in revealed state (when focus is not on an interactive element)
+  // Global Enter shortcut in revealed state (when focus is not on an interactive element or modal)
   useEffect(() => {
-    if (phase !== 'revealed' || !currentPhrase) return;
+    if (phase !== 'revealed' || !currentPhrase || modalOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (
         !shouldAdvanceOnGlobalEnter(e, {
@@ -194,7 +208,7 @@ export function PracticeView({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [phase, currentPhrase?.id]);
+  }, [phase, currentPhrase?.id, modalOpen]);
 
   const handleTriggerHint = () => {
     if (phase !== 'answering' || !currentPhrase) return;
@@ -430,6 +444,11 @@ export function PracticeView({
               <span className="rounded-lg bg-indigo-50 px-2.5 py-0.5 text-xs font-medium text-indigo-700">
                 {currentPhrase.category}
               </span>
+              {editedIds.has(currentPhrase.id) && (
+                <span className="rounded-lg bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">
+                  已改
+                </span>
+              )}
               {currentProgress && (
                 <span
                   className={`rounded-lg px-2 py-0.5 text-xs font-medium ${
@@ -722,14 +741,24 @@ export function PracticeView({
                     {currentPhrase.en}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => speakEnglish(currentPhrase.en, accent)}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 shadow-xs transition hover:bg-slate-100"
-                >
-                  <Volume2 className="h-4 w-4 text-indigo-600" />
-                  朗读发音
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onOpenEditPhrase(currentPhrase.id)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 shadow-xs transition hover:bg-slate-100"
+                  >
+                    <Pencil className="h-3.5 w-3.5 text-slate-500" />
+                    修改搭配
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => speakEnglish(currentPhrase.en, accent)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 shadow-xs transition hover:bg-slate-100"
+                  >
+                    <Volume2 className="h-4 w-4 text-indigo-600" />
+                    朗读发音
+                  </button>
+                </div>
               </div>
 
               {/* Optional Copy-Practice Input for Failed/Skipped */}

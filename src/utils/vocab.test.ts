@@ -4,9 +4,14 @@ import {
   addPhrasesToOverrides,
   createEmptyVocabOverrides,
   deletePhraseFromOverrides,
+  editPhraseInOverrides,
   exportPhrasesJson,
   getActivePhrases,
+  getEditedPhraseIds,
+  hasActiveVocabChanges,
   parseImportedPhrases,
+  revertPhraseEditInOverrides,
+  sanitizeVocabOverrides,
 } from './vocab';
 
 describe('vocab overrides management', () => {
@@ -50,6 +55,109 @@ describe('vocab overrides management', () => {
     overrides = deletePhraseFromOverrides(overrides, 4);
     expect(overrides.added).toHaveLength(0);
     expect(getActivePhrases(base, overrides).map((p) => p.id)).toEqual([1, 3]);
+  });
+
+  it('edits built-in phrases in place preserving ID, exports updated text, and supports revert', () => {
+    const base = PHRASES.slice(0, 3);
+    let overrides = createEmptyVocabOverrides();
+
+    const editRes = editPhraseInOverrides(
+      base,
+      overrides,
+      2,
+      { zh: '经济持续增长', en: 'sustained economic growth', category: '经济改革' },
+      1000,
+    );
+    expect(editRes.ok).toBe(true);
+    if (!editRes.ok) return;
+    expect(editRes.changed).toBe(true);
+    expect(editRes.englishChanged).toBe(true);
+    overrides = editRes.nextOverrides;
+
+    const active = getActivePhrases(base, overrides);
+    expect(active.map((p) => p.id)).toEqual([1, 2, 3]);
+    expect(active[1]).toEqual({
+      id: 2,
+      zh: '经济持续增长',
+      en: 'sustained economic growth',
+      category: '经济改革',
+    });
+    expect(Array.from(getEditedPhraseIds(base, overrides))).toEqual([2]);
+    expect(hasActiveVocabChanges(base, overrides)).toBe(true);
+
+    const exported = JSON.parse(exportPhrasesJson(active)) as Array<{ id: number; en: string }>;
+    expect(exported.find((p) => p.id === 2)?.en).toBe('sustained economic growth');
+
+    overrides = revertPhraseEditInOverrides(base, overrides, 2, 2000);
+    expect(overrides.edited?.[2]?.reverted).toBe(true);
+    expect(overrides.edited?.[2]?.updatedAt).toBe(2000);
+    expect(getActivePhrases(base, overrides)[1]).toEqual(base[1]);
+    expect(getEditedPhraseIds(base, overrides).size).toBe(0);
+    expect(hasActiveVocabChanges(base, overrides)).toBe(false);
+  });
+
+  it('edits custom phrases via edited overlay, rejects duplicates, and cleans up on delete', () => {
+    const base = PHRASES.slice(0, 2);
+    let overrides = addPhrasesToOverrides(base, createEmptyVocabOverrides(), [
+      { zh: '碳中和', en: 'carbon neutrality', category: '生态环保' },
+    ]).nextOverrides;
+
+    // Duplicate against built-in #1 should fail
+    const dupRes = editPhraseInOverrides(base, overrides, 3, {
+      zh: '改革开放',
+      en: 'reform and opening-up',
+    });
+    expect(dupRes).toEqual({ ok: false, error: '词表中已存在完全相同的中英文搭配' });
+
+    // Valid edit keeps original item in added and overlays edited[3]
+    const editRes = editPhraseInOverrides(
+      base,
+      overrides,
+      3,
+      { zh: '实现碳中和', en: 'achieve carbon neutrality', category: '生态环保' },
+      5000,
+    );
+    expect(editRes.ok).toBe(true);
+    if (!editRes.ok) return;
+    overrides = editRes.nextOverrides;
+    expect(overrides.added[0].en).toBe('carbon neutrality');
+    expect(getActivePhrases(base, overrides).find((p) => p.id === 3)?.en).toBe(
+      'achieve carbon neutrality',
+    );
+    expect(Array.from(getEditedPhraseIds(base, overrides))).toEqual([3]);
+
+    // Deleting custom phrase removes its edited entry too
+    overrides = deletePhraseFromOverrides(overrides, 3);
+    expect(overrides.added).toHaveLength(0);
+    expect(overrides.edited).toBeUndefined();
+  });
+
+  it('sanitizes edited entries and omits edited when empty', () => {
+    expect(
+      sanitizeVocabOverrides({
+        added: [],
+        deletedIds: [],
+        edited: {
+          0: { zh: 'bad', en: 'bad', category: 'c', updatedAt: 1 },
+          2: { zh: '  ', en: 'ok', category: 'c', updatedAt: 1 },
+          3: { zh: ' 中文 ', en: ' english ', category: ' 主题 ', updatedAt: 123, reverted: true },
+        },
+      }),
+    ).toEqual({
+      added: [],
+      deletedIds: [],
+      edited: {
+        3: { zh: '中文', en: 'english', category: '主题', updatedAt: 123, reverted: true },
+      },
+    });
+
+    expect(
+      sanitizeVocabOverrides({
+        added: [],
+        deletedIds: [],
+        edited: { bad: { zh: 'a', en: 'b', category: 'c', updatedAt: 1 } },
+      }),
+    ).toEqual({ added: [], deletedIds: [] });
   });
 });
 
